@@ -39,6 +39,7 @@ Explain why the starter templates appear in repeated groups and can return after
 ## Tests
 
 - `npm run test:fe`: 1,466 tests passed in 124 files.
+- `npm run test:be`: 1,305 tests passed, one skipped, in Docker.
 - The seven targeted template and sync test files passed 108 tests; changed-file ESLint,
   frontend production build and `git diff --check` passed.
 - Browser verification against an isolated backend: an empty library stayed empty on a fresh
