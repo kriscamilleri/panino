@@ -4,15 +4,25 @@
     <div v-if="currentView === 'list'" class="space-y-6">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p class="text-sm text-gray-600">Templates: {{ templateStore.templates.length }}</p>
-        <BaseButton
-          variant="primary"
-          size="md"
-          @click="openCreate"
-          data-testid="templates-new-button"
-        >
-          <Plus class="w-4 h-4" />
-          <span>New</span>
-        </BaseButton>
+        <div class="flex flex-wrap gap-2">
+          <BaseButton
+            size="md"
+            :disabled="addingStarters"
+            @click="handleAddStarters"
+            data-testid="templates-add-starters-button"
+          >
+            Add starter templates
+          </BaseButton>
+          <BaseButton
+            variant="primary"
+            size="md"
+            @click="openCreate"
+            data-testid="templates-new-button"
+          >
+            <Plus class="w-4 h-4" />
+            <span>New</span>
+          </BaseButton>
+        </div>
       </div>
 
       <div class="pn-table-wrap">
@@ -33,7 +43,7 @@
             </tr>
             <tr v-else-if="templateStore.templates.length === 0">
               <td colspan="6" class="pn-table-empty">
-                No templates yet. Create one to get started.
+                No templates yet. Create one or add the starter templates to get started.
               </td>
             </tr>
             <tr
@@ -246,6 +256,7 @@ const uiStore = useUiStore();
 
 const currentView = ref('list');
 const editingTemplate = ref(null);
+const addingStarters = ref(false);
 
 const form = reactive({
   name: '',
@@ -415,6 +426,20 @@ async function handleDuplicate(tpl) {
     await templateStore.duplicateTemplate(syncStore.personalDbKey, tpl.id);
   } catch (err) {
     // Toast already shown in store
+  }
+}
+
+async function handleAddStarters() {
+  if (addingStarters.value) return;
+  const confirmed = window.confirm('Add four starter templates? This will create new copies, even if you already have them.');
+  if (!confirmed) return;
+  addingStarters.value = true;
+  try {
+    await templateStore.addStarterTemplates(syncStore.personalDbKey);
+  } catch (err) {
+    // Toast already shown in store
+  } finally {
+    addingStarters.value = false;
   }
 }
 
