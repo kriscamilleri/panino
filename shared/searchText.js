@@ -516,11 +516,14 @@ export function parseSearchQuery(query, { context = 'app', field = 'any', tags =
                 return;
             }
             case 'is': {
-                if (value.toLowerCase() !== 'checklist') {
-                    notices.push(value ? `${dash}is:${value} is not known; use is:checklist` : `${dash}is: needs a value, e.g. is:checklist`);
+                const lower = value.toLowerCase();
+                if (lower !== 'checklist' && lower !== 'untagged') {
+                    notices.push(value
+                        ? `${dash}is:${value} is not known; use is:checklist or is:untagged`
+                        : `${dash}is: needs a value, e.g. is:checklist or is:untagged`);
                     return;
                 }
-                add({ type: 'is', value: 'checklist', negated, token: index }, `s|${negated}`);
+                add({ type: 'is', value: lower, negated, token: index }, `s|${negated}|${lower}`);
                 return;
             }
             case 'tag': {

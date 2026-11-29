@@ -14,6 +14,12 @@ export function first(value) {
     return Array.isArray(value) ? value[0] : value;
 }
 
+/** A repeated query parameter as a native array (never splitting on commas), or undefined. */
+export function queryArray(value) {
+    if (value === undefined) return undefined;
+    return Array.isArray(value) ? value : [value];
+}
+
 /** `space` from the query string, else from a JSON body. */
 export function spaceParam(req) {
     const fromQuery = first(req.query.space);

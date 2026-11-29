@@ -12,5 +12,7 @@ import * as images from './images.js';
 import * as library from './library.js';
 import * as properties from './properties.js';
 import * as revisions from './revisions.js';
+import * as styles from './styles.js';
+import * as tags from './tags.js';
 
-export const AREAS = Object.freeze([documents, properties, folders, revisions, images, library]);
+export const AREAS = Object.freeze([documents, properties, folders, revisions, images, library, tags, styles]);

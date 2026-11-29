@@ -224,11 +224,17 @@ function planQuery(parts, decided = new Set()) {
                 if (part.field !== 'title') needsBody = true;
             }
         } else if (part.type === 'is') {
-            // A checklist item has a box, `[ ]` or `[x]` (LIKE folds the X): far fewer Documents
-            // than every one with a bracket (links), and still a superset of the rule.
-            if (!part.negated) where.push({ sql: `(${BODY} LIKE '%[ ]%' OR ${BODY} LIKE '%[x]%')`, params: [] });
-            confirm.push(part.negated ? (row) => !hasChecklistItem(row.content) : (row) => hasChecklistItem(row.content));
-            needsBody = true;
+            if (part.value === 'untagged') {
+                needsHead = true;
+                const test = (row) => readTags(String(row.head ?? row.content ?? '').slice(0, FRONT_MATTER_SCAN_CHARS)).length === 0;
+                confirm.push(part.negated ? (row) => !test(row) : test);
+            } else {
+                // A checklist item has a box, `[ ]` or `[x]` (LIKE folds the X): far fewer Documents
+                // than every one with a bracket (links), and still a superset of the rule.
+                if (!part.negated) where.push({ sql: `(${BODY} LIKE '%[ ]%' OR ${BODY} LIKE '%[x]%')`, params: [] });
+                confirm.push(part.negated ? (row) => !hasChecklistItem(row.content) : (row) => hasChecklistItem(row.content));
+                needsBody = true;
+            }
         } else if (part.type === 'prop') {
             const { condition } = part;
             const key = condition.key.toLowerCase();
@@ -324,6 +330,17 @@ export function metadataRestrictions(parts, index) {
             const ids = index.idsWithTags([part.name]);
             if (part.negated) for (const id of ids) exclude.add(id);
             else include.push([...ids]);
+            decided.add(part);
+            continue;
+        }
+        if (part.type === 'is' && part.value === 'untagged') {
+            entries ??= [...index.entries()];
+            const tagged = [];
+            for (const [id, entry] of entries) {
+                if (entry.tags.length > 0) tagged.push(id);
+            }
+            if (part.negated) include.push(tagged);
+            else for (const id of tagged) exclude.add(id);
             decided.add(part);
             continue;
         }
@@ -543,6 +560,7 @@ export async function searchDatabases({ databases, query, limit = DEFAULT_SEARCH
     const position = readSearchCursor(cursor);
     const plan = planQuery(parsed.parts);
     const usesMetadata = parsed.parts.some((part) => part.type === 'tag'
+        || (part.type === 'is' && part.value === 'untagged')
         || (part.type === 'prop' && !LOCAL_BUILT_INS.has(part.condition.key.toLowerCase())));
     const inParts = parsed.parts.filter((part) => part.type === 'in');
     const named = inParts.map(() => false);

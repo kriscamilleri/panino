@@ -12,13 +12,16 @@ import {
     listImages,
     MAX_IMAGE_SIZE_BYTES,
     readImage,
+    renameImage,
+    REPLACE_BODY_CAP,
+    replaceImage,
     uploadImage,
     USAGE_LIST_CAP,
 } from '../imageService.js';
-import { ApiError } from '../serviceCore.js';
-import { errors, idPath, json, spaceQuery } from './openapiKit.js';
-import { body, context, first, handler, spaceParam } from './restKit.js';
-import { ADDITIVE, DESTRUCTIVE, int, object, READ, reader, str } from './toolKit.js';
+import { ApiError, requireAgentScope } from '../serviceCore.js';
+import { errors, idPath, json, jsonBody, spaceQuery } from './openapiKit.js';
+import { body, context, first, flag, handler, spaceParam } from './restKit.js';
+import { ADDITIVE, bool, DESTRUCTIVE, int, object, READ, reader, REPLACING, str } from './toolKit.js';
 
 const IMAGE_ID_HINT = 'Image id, as returned by list_images or upload_image (in a Document it is the part after /images/ in the image link).';
 const SPACE_FOR_IMAGE = 'Optional. Space id from list_spaces (the "space" value in the image link, if any). Leave out: the image is found in any database this connection can reach.';
@@ -123,13 +126,22 @@ export const tools = [
     {
         name: 'get_image_usage',
         title: 'Where an image is used',
-        description: 'The Documents and templates whose text shows this image (id and title or name), in the image\'s database. Use it to find where a picture appears, or before delete_image.',
+        description: 'The Documents and templates whose text shows this image (id and title or name), in the image\'s database. Use it to find where a picture appears, before delete_image, or with for_replacement: true before replace_image to get the exact affected set and usage_token.',
         access: 'read',
         annotations: READ,
-        inputSchema: object({ id: str(IMAGE_ID_HINT), space: str(SPACE_FOR_IMAGE) }, ['id']),
+        inputSchema: object({
+            id: str(IMAGE_ID_HINT),
+            for_replacement: bool('Optional. Default false. Set true before calling replace_image to run the complete, uncapped parse and get the replacement preview and usage_token.'),
+            space: str(SPACE_FOR_IMAGE),
+        }, ['id']),
         run(ctx, args) {
             const get = reader(args);
-            const result = getImageUsageReport(ctx, { id: get('id', 'string', { required: true }), space: get('space', 'string') });
+            const forReplacement = get('for_replacement', 'boolean') ?? false;
+            const result = getImageUsageReport(ctx, {
+                id: get('id', 'string', { required: true }),
+                space: get('space', 'string'),
+                forReplacement,
+            });
             const name = `"${result.image.filename}" (id ${result.image.id})`;
             const lines = result.usageCount
                 ? [
@@ -140,18 +152,40 @@ export const tools = [
                     ...(result.truncated ? [`(Only the ${USAGE_LIST_CAP} most recently updated of each are listed.)`] : []),
                 ]
                 : [`${name} is not used by any Document or template.`];
-            return {
-                text: lines.join('\n'),
-                structured: {
-                    image: result.image,
-                    usage_count: result.usageCount,
-                    document_count: result.documentCount,
-                    template_count: result.templateCount,
-                    documents: result.documents,
-                    templates: result.templates,
-                    truncated: result.truncated,
-                },
+
+            const structured = {
+                image: result.image,
+                usage_count: result.usageCount,
+                document_count: result.documentCount,
+                template_count: result.templateCount,
+                documents: result.documents,
+                templates: result.templates,
+                truncated: result.truncated,
             };
+
+            if (result.replacement) {
+                const rep = result.replacement;
+                lines.push('');
+                lines.push(`Replacement preview: ${rep.count} affected bod${rep.count === 1 ? 'y' : 'ies'}.`);
+                if (rep.unsupportedCount > 0) {
+                    lines.push(`Warning: ${rep.unsupportedCount} bod${rep.unsupportedCount === 1 ? 'y has' : 'ies have'} an unsupported reference (such as a reference definition shared with an ordinary link) that blocks replacement.`);
+                }
+                if (rep.truncated) {
+                    lines.push(`Exceeds the ${REPLACE_BODY_CAP}-body replacement limit; no usage_token issued.`);
+                } else {
+                    lines.push(`usage_token: ${rep.usageToken}`);
+                }
+                structured.replacement = {
+                    documents: rep.documents,
+                    templates: rep.templates,
+                    count: rep.count,
+                    truncated: rep.truncated,
+                    unsupported_count: rep.unsupportedCount,
+                    usage_token: rep.usageToken,
+                };
+            }
+
+            return { text: lines.join('\n'), structured };
         },
     },
     {
@@ -183,6 +217,65 @@ export const tools = [
         },
     },
     {
+        name: 'rename_image',
+        title: 'Rename an image',
+        description: 'Change an image\'s stored filename. The extension must still match the image\'s type. No Document changes; use edit_document to change alt text in a Document.',
+        access: 'write',
+        annotations: REPLACING,
+        inputSchema: object({
+            id: str(IMAGE_ID_HINT),
+            filename: str('New filename with an extension matching the image\'s type, for example "architecture.png".'),
+            space: str(SPACE_FOR_IMAGE),
+        }, ['id', 'filename']),
+        run(ctx, args) {
+            const get = reader(args);
+            const { image: updated } = renameImage(ctx, {
+                id: get('id', 'string', { required: true }),
+                filename: get('filename', 'string', { required: true }),
+                space: get('space', 'string'),
+            });
+            return {
+                text: `Renamed image ${updated.id} to "${updated.filename}". No Document was changed (use edit_document to update alt text in a Document).`,
+                structured: { image: updated },
+            };
+        },
+    },
+    {
+        name: 'replace_image',
+        title: 'Replace an image',
+        description: `Upload a replacement image under a new id and rewrite every safe Markdown image reference to the old image in current Documents (including Trash) and templates of the same database in one transaction. Call get_image_usage with for_replacement: true first and pass replacement.usage_token as expected_usage_token. The old image is not deleted; it will be pruned automatically after ${IMAGE_PRUNE_MIN_AGE_DAYS} days once unused, or can be removed sooner with delete_image if the user asks.`,
+        access: 'write',
+        annotations: REPLACING,
+        inputSchema: object({
+            id: str(IMAGE_ID_HINT),
+            data: str('The new image file\'s bytes as base64 text (a data: URL prefix is accepted).'),
+            filename: str('Filename of the new image with an extension matching its type, for example "diagram-v2.png".'),
+            mime_type: str('Optional. image/png, image/jpeg, image/gif, image/webp or image/svg+xml. Default: from the filename\'s extension.'),
+            expected_usage_token: str('Required. The opaque usage_token from get_image_usage with for_replacement: true.'),
+            space: str(SPACE_FOR_IMAGE),
+        }, ['id', 'data', 'filename', 'expected_usage_token']),
+        run(ctx, args) {
+            const get = reader(args);
+            const result = replaceImage(ctx, {
+                id: get('id', 'string', { required: true }),
+                data: get('data', 'string', { required: true }),
+                filename: get('filename', 'string', { required: true }),
+                mimeType: get('mime_type', 'string'),
+                expectedUsageToken: get('expected_usage_token', 'string', { required: true }),
+                space: get('space', 'string'),
+            });
+            const lines = [
+                `Replaced image ${result.replacedImageId} with "${result.image.filename}" (new id ${result.image.id}, ${result.image.mimeType}, ${size(result.image.sizeBytes)}).`,
+                `Markdown: ${result.image.markdown}`,
+                `Updated ${plural(result.documents.length, 'Document')} and ${plural(result.templates.length, 'template')}.`,
+                ...result.documents.map((doc, i) => `  Document ${i + 1}. ${doc.title || '(untitled)'} — id ${doc.id} — updated ${doc.updatedAt}`),
+                ...result.templates.map((tpl, i) => `  Template ${i + 1}. ${tpl.name} — id ${tpl.id} — updated ${tpl.updatedAt}`),
+                `The old image (${result.replacedImageId}) was not deleted; once unused it will be removed by the daily prune (or can be deleted sooner with delete_image if the user asks).`,
+            ];
+            return { text: lines.join('\n'), structured: result };
+        },
+    },
+    {
         name: 'delete_image',
         title: 'Delete an image',
         description: 'Permanently delete an image: its file and record are removed and cannot be restored (images have no Trash). Refused while any Document or template still shows it. Use only when the user asks to delete an image.',
@@ -207,6 +300,9 @@ export const nextSteps = {
     IMAGE_EXTENSION_MISMATCH: 'The filename must end in an extension of its type: .png, .jpg or .jpeg, .gif, .webp or .svg. Rename it or correct mime_type.',
     IMAGE_CONTENT_MISMATCH: 'The data is not an image of the type given. Check that data is the base64 of the image file itself and that mime_type matches it.',
     IMAGE_QUOTA_EXCEEDED: 'This database\'s image storage is full. Tell the user; they can delete unused images in Panino\'s image manager.',
+    IMAGE_USAGE_CHANGED: 'Documents or templates referencing this image changed. Call get_image_usage with for_replacement: true again and confirm with the user.',
+    IMAGE_REFERENCE_UNSUPPORTED: 'A Document or template references this image in a form that cannot be rewritten safely (such as a shared reference definition). Resolve the flagged reference manually and preview again.',
+    IMAGE_REPLACE_TOO_MANY: `More than ${REPLACE_BODY_CAP} Documents and templates reference this image. Tell the user; do it in steps with upload_image and edit_document.`,
 };
 
 /* ------------------------------------------------------------------ *
@@ -245,7 +341,49 @@ export function routes(router) {
     }));
 
     router.get('/images/:id/usage', handler((req, res) => {
-        res.json(getImageUsageReport(context(req), { id: req.params.id, space: spaceParam(req) }));
+        res.json(getImageUsageReport(context(req), {
+            id: req.params.id,
+            space: spaceParam(req),
+            forReplacement: flag(req, 'forReplacement'),
+        }));
+    }));
+
+    router.patch('/images/:id', handler((req, res) => {
+        const input = body(req);
+        res.json(renameImage(context(req), {
+            id: req.params.id,
+            filename: input.filename,
+            space: spaceParam(req),
+        }));
+    }));
+
+    router.post('/images/:id/replace', handler(async (req, res) => {
+        const ctx = context(req);
+        if (req.is('multipart/form-data')) {
+            requireAgentScope(ctx, 'write');
+            const querySpace = first(req.query.space);
+            if (querySpace !== undefined) assertCanUpload(ctx, querySpace);
+            const file = await readMultipart(req, res);
+            if (!file) throw new ApiError(400, 'INVALID_INPUT', 'Send one image file in the multipart field "image".');
+            const input = body(req);
+            return res.status(200).json(replaceImage(ctx, {
+                id: req.params.id,
+                space: spaceParam(req),
+                filename: normalizeOriginalFilename(file.originalname),
+                mimeType: file.mimetype,
+                buffer: file.buffer,
+                expectedUsageToken: input.expectedUsageToken,
+            }));
+        }
+        const input = body(req);
+        return res.status(200).json(replaceImage(ctx, {
+            id: req.params.id,
+            space: spaceParam(req),
+            filename: input.filename,
+            mimeType: input.mimeType,
+            data: input.data,
+            expectedUsageToken: input.expectedUsageToken,
+        }));
     }));
 
     router.get('/images/:id', handler(async (req, res) => {
@@ -402,6 +540,21 @@ export const paths = {
                 ...imageErrors,
             },
         },
+        patch: {
+            operationId: 'renameImage',
+            summary: 'Rename an image\'s stored filename without modifying any Document',
+            parameters: [idPath, imageSpaceQuery],
+            requestBody: jsonBody({
+                type: 'object',
+                required: ['filename'],
+                properties: { filename: { type: 'string' }, space: { type: 'string' } },
+            }),
+            responses: {
+                200: json({ type: 'object', properties: { image } }),
+                ...imageErrors,
+                400: { description: 'INVALID_INPUT or IMAGE_EXTENSION_MISMATCH', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+            },
+        },
         delete: {
             operationId: 'deleteImage',
             summary: 'Permanently delete an image no Document references (row and file)',
@@ -413,11 +566,66 @@ export const paths = {
             },
         },
     },
+    '/images/{id}/replace': {
+        post: {
+            operationId: 'replaceImage',
+            summary: 'Replace an image under a new id and rewrite safe Markdown references in one transaction',
+            parameters: [idPath, imageSpaceQuery],
+            requestBody: {
+                required: true,
+                content: {
+                    'multipart/form-data': {
+                        schema: {
+                            type: 'object',
+                            required: ['image', 'expectedUsageToken'],
+                            properties: {
+                                image: { type: 'string', format: 'binary' },
+                                expectedUsageToken: { type: 'string', description: 'usageToken from GET /images/{id}/usage?forReplacement=true' },
+                            },
+                        },
+                    },
+                    'application/json': {
+                        schema: {
+                            type: 'object',
+                            required: ['filename', 'data', 'expectedUsageToken'],
+                            properties: {
+                                filename: { type: 'string' },
+                                mimeType: { type: 'string' },
+                                data: { type: 'string', contentEncoding: 'base64' },
+                                expectedUsageToken: { type: 'string', description: 'usageToken from GET /images/{id}/usage?forReplacement=true' },
+                            },
+                        },
+                    },
+                },
+            },
+            responses: {
+                200: json({
+                    type: 'object',
+                    properties: {
+                        image,
+                        replacedImageId: { type: 'string' },
+                        documents: { type: 'array', items: usageDocument },
+                        templates: { type: 'array', items: usageTemplate },
+                        pruneAfterDays: { type: 'integer' },
+                    },
+                }),
+                ...imageErrors,
+                400: { description: 'INVALID_INPUT, IMAGE_EXTENSION_MISMATCH, IMAGE_CONTENT_MISMATCH, IMAGE_REFERENCE_UNSUPPORTED or IMAGE_REPLACE_TOO_MANY', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                409: { description: 'IMAGE_USAGE_CHANGED or DOCUMENT_IN_LIVE_SESSION', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                413: { description: 'IMAGE_TOO_LARGE or IMAGE_QUOTA_EXCEEDED', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                415: { description: 'IMAGE_TYPE_NOT_ALLOWED', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+            },
+        },
+    },
     '/images/{id}/usage': {
         get: {
             operationId: 'getImageUsage',
-            summary: 'The Documents that reference an image',
-            parameters: [idPath, imageSpaceQuery],
+            summary: 'The Documents and templates that reference an image (and optional replacement preview)',
+            parameters: [
+                idPath,
+                imageSpaceQuery,
+                { name: 'forReplacement', in: 'query', required: false, schema: { type: 'boolean', default: false }, description: 'When true, runs the complete uncapped Markdown parse and returns a replacement object with usageToken.' },
+            ],
             responses: {
                 200: json({ type: 'object', properties: {
                     image,
@@ -427,6 +635,17 @@ export const paths = {
                     documents: { type: 'array', items: usageDocument },
                     templates: { type: 'array', items: usageTemplate },
                     truncated: { type: 'boolean' },
+                    replacement: {
+                        type: 'object',
+                        properties: {
+                            documents: { type: 'array', items: usageDocument },
+                            templates: { type: 'array', items: usageTemplate },
+                            count: { type: 'integer' },
+                            truncated: { type: 'boolean' },
+                            unsupportedCount: { type: 'integer' },
+                            usageToken: { type: ['string', 'null'] },
+                        },
+                    },
                 } }),
                 ...imageErrors,
             },
