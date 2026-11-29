@@ -320,7 +320,10 @@ If a user manually types `{{today}}` in a note body (not from a template), it wi
 
 ## 7) Bundled Starter Templates
 
-Seeded once when the `templates` table is empty (checked inside `ensureTemplatesSchema()` after table creation + CRR registration).
+**Current behavior:** the user can explicitly add these in the Templates manager.
+Browser initialization does not seed an empty replica; deletions sync normally. See
+[template starter seeding](../../architecture/data-model.md#template-starter-seeding).
+The remainder of this shipped specification describes the original implementation.
 
 ### 7.1 Meeting Notes
 

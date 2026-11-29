@@ -27,6 +27,19 @@ in `frontend/src/store/syncStore.js`. Keep those two schema definitions aligned 
 table. Backend-only `application_schema`, `_spaces.db` tables, revision tables, and personal backup
 configuration are deliberate non-CRR exceptions.
 
+### Template starter seeding
+
+Browser replicas do not seed templates during initialization. An empty table remains empty
+after reopening or adding an updated device. The Templates manager offers an explicit,
+confirmed **Add starter templates** action, which adds the four bundled templates to the
+personal library as ordinary synced rows in a single transaction. It can add another set
+when the user explicitly confirms it; it does not overwrite existing templates.
+Existing templates, including duplicate or edited starters, are never automatically removed.
+
+Older clients seeded on an empty local table before their first sync, with new random IDs per
+replica, so they can still introduce duplicates until updated. See the
+[investigation](../agent-logs/2026/11/2026-11-29_21-57_template-duplication.md).
+
 ### Shared-space content databases
 
 Shared spaces use `data/spaces/{spaceId}.db` and the same CRR content tables as personal databases. Backend content connections use canonical `space:<uuid>` keys; personal databases use `user:<uuid>`. `application_schema` is a local, non-CRR table that records the content database kind and ordered schema version. Personal-only `backup_config` (GitHub add-on) is not created in a space database.
