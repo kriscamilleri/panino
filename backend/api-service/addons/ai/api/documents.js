@@ -19,7 +19,7 @@ import {
 } from '../documentService.js';
 import { INSERT_POSITIONS, LIST_SORTS, SEARCH_FIELDS } from '../documentText.js';
 import { documentSummary, errors, errorSchema, fullDocument, idPath, json, spaceQuery, writeErrors } from './openapiKit.js';
-import { body, context, first, flag, handler, spaceParam, wantsTrash } from './restKit.js';
+import { body, context, first, flag, handler, queryArray, spaceParam, wantsTrash } from './restKit.js';
 import {
     ADDITIVE,
     ArgumentError,
@@ -48,6 +48,12 @@ function linesText(range, totalLines) {
         : `lines ${range.startLine}–${range.endLine} of ${totalLines}`;
 }
 
+function formatResolvedStyle(style) {
+    if (!style || style.source === 'default') return 'Default';
+    if (style.source === 'folder') return `${style.name} (from folder ${style.folderPath || style.folderId})`;
+    return `${style.name} (from Document front matter)`;
+}
+
 /** The metadata lines get_document adds under the shared header. */
 function documentDetails(doc) {
     return [
@@ -56,6 +62,11 @@ function documentDetails(doc) {
         `pinned: ${doc.pinned ? 'yes' : 'no'}`,
         ...(Object.keys(doc.properties || {}).length
             ? [`properties: ${Object.entries(doc.properties).map(([key, value]) => `${key}: ${value}`).join('; ')}`] : []),
+        `tags: ${doc.tags?.length ? doc.tags.join(', ') : 'none'}`,
+        ...(doc.styles ? [
+            `preview style: ${formatResolvedStyle(doc.styles.preview)}`,
+            `print style: ${formatResolvedStyle(doc.styles.print)}`,
+        ] : []),
         `size: ${doc.wordCount} words, ${doc.characterCount} characters, ${doc.lineCount} lines`,
         `revisions: ${doc.revisionCount}`,
         `images: ${doc.imageIds.length ? doc.imageIds.join(', ') : 'none'}`,
@@ -129,11 +140,11 @@ export const tools = [
     {
         name: 'search_documents',
         title: 'Search Documents',
-        description: 'Find Documents across every reachable database, with the same query language as the app\'s search. Every part must match (case-insensitive for every letter): words, "quoted phrases", title:word (title only), in:Folder/Sub (that folder and below; a space name may lead, e.g. in:"Acme Team/Contracts"), is:checklist, tag:name (Documents whose front matter tags hold it, ignoring case, e.g. tag:urgent or tag:"to do"), prop:condition (one property filter condition, e.g. prop:status=draft or prop:"due <= 2026-12-01"; also word_count, created_on, modified_on, created_by, modified_by), and - before any part to exclude it (-"old draft", -in:Archive; a dash excludes only before a letter or a quote, so -5 and -- stay words; put anything in "double quotes" to search it literally, e.g. "title:" or "-draft"). The Trash folder is left out unless the query has in:Trash or include_trash is true. Documents with the words in the title come first, then the most recently updated. Each result has an id, a match count and up to 3 snippets with line numbers (read around them with get_document start_line/end_line). Parts that cannot be read come back in notices and the rest is searched. Use this before reading or editing a Document.',
+        description: 'Find Documents across every reachable database, with the same query language as the app\'s search. Every part must match (case-insensitive for every letter): words, "quoted phrases", title:word (title only), in:Folder/Sub (that folder and below; a space name may lead, e.g. in:"Acme Team/Contracts"), is:checklist, is:untagged (Documents with no tags), tag:name (Documents whose front matter tags hold it, ignoring case, e.g. tag:urgent or tag:"to do"; use list_tags to see available tags), prop:condition (one property filter condition, e.g. prop:status=draft or prop:"due <= 2026-12-01"; also word_count, created_on, modified_on, created_by, modified_by), and - before any part to exclude it (-"old draft", -in:Archive; a dash excludes only before a letter or a quote, so -5 and -- stay words; put anything in "double quotes" to search it literally, e.g. "title:" or "-draft"). The Trash folder is left out unless the query has in:Trash or include_trash is true. Documents with the words in the title come first, then the most recently updated. Each result has an id, a match count and up to 3 snippets with line numbers (read around them with get_document start_line/end_line). Parts that cannot be read come back in notices and the rest is searched. Use this before reading or editing a Document.',
         access: 'read',
         annotations: READ,
         inputSchema: object({
-            query: str('What to look for, 2 to 200 characters, at most 20 parts. Words and "quoted phrases" must all occur; title:, in:, is:checklist, prop: and a leading - narrow it further.'),
+            query: str('What to look for, 2 to 200 characters, at most 20 parts. Words and "quoted phrases" must all occur; title:, in:, is:checklist, is:untagged, tag:, prop: and a leading - narrow it further.'),
             in: { type: 'string', enum: [...SEARCH_FIELDS], description: 'Optional. Which fields plain words must occur in: "all" (default, title or text), "title", or "content" (text only). Unrelated to the in: part of the query, which chooses folders.' },
             folder_id: str('Optional. Only this folder (id from list_folders) and its subfolders.'),
             updated_after: str('Optional. Only Documents updated after this ISO 8601 time, such as 2026-11-01T00:00:00Z.'),
@@ -156,6 +167,7 @@ export const tools = [
             });
             const lines = result.results.map((doc, i) => [
                 `${documentLine(doc, result.offset + i)} — ${doc.matchCount} ${doc.matchCount === 1 ? 'match' : 'matches'}`,
+                ...(doc.tags?.length ? [`   tags: ${doc.tags.join(', ')}`] : []),
                 ...doc.snippets.map((snippet) => `   line ${snippet.line}: ${snippet.text}`),
                 ...(doc.snippets.length === 0 && doc.snippet ? [`   ${doc.snippet}`] : []),
             ].join('\n'));
@@ -180,7 +192,7 @@ export const tools = [
     {
         name: 'list_documents',
         title: 'List Documents',
-        description: 'Documents without their text: most recently updated first, newest first (sort "created"), or by title. Use folder_id to list one folder, pinned_only for pinned Documents, updated_after for recent changes. If next_cursor is given, call again with it (and the same sort) for the next page.',
+        description: 'Documents without their text: most recently updated first, newest first (sort "created"), or by title. Use folder_id to list one folder, pinned_only for pinned Documents, updated_after for recent changes, tag to require tags, or untagged for Documents with no tags. If next_cursor is given, call again with it (and the same sort) for the next page.',
         access: 'read',
         annotations: READ,
         inputSchema: object({
@@ -189,6 +201,8 @@ export const tools = [
             sort: { type: 'string', enum: [...LIST_SORTS], description: 'Optional. "updated" (default, most recent first), "created" (newest first) or "title" (A to Z).' },
             pinned_only: bool('Optional. Only pinned Documents. Default false.'),
             updated_after: str('Optional. Only Documents updated after this ISO 8601 time, such as 2026-11-01T00:00:00Z.'),
+            tag: str('Optional. A non-empty JSON array of tag names (all must match), for example \'["Sales, EMEA","Q4"]\'. Cannot be combined with untagged.'),
+            untagged: bool('Optional. Default false. Set true to list only Documents with no tags. Cannot be combined with tag.'),
             limit: int('Optional. Page size, 1 to 200. Default 50.'),
             cursor: str('Optional. next_cursor from the previous call, with the same sort.'),
             include_trash: bool('Optional. Include Documents in the Trash folder. Default false.'),
@@ -196,23 +210,45 @@ export const tools = [
         run(ctx, args) {
             const get = reader(args);
             const sort = get('sort', 'string');
+            const tagArg = get('tag', 'string');
+            const untaggedArg = get('untagged', 'boolean');
             const result = listDocuments(ctx, {
                 space: get('space', 'string'),
                 folderId: get('folder_id', 'string'),
                 sort,
                 pinnedOnly: get('pinned_only', 'boolean'),
                 updatedAfter: get('updated_after', 'string'),
+                tag: tagArg,
+                untagged: untaggedArg,
                 limit: get('limit', 'integer'),
                 cursor: get('cursor', 'string'),
                 includeTrash: get('include_trash', 'boolean') ?? false,
             });
             const lines = result.documents.map((doc, i) => [
-                documentLine(doc, i),
-                ...(sort === 'created' ? [`created ${doc.createdAt || 'unknown'}`] : []),
-                ...(doc.pinned ? ['pinned'] : []),
-            ].join(' — '));
-            const text = [lines.length ? lines.join('\n') : 'No Documents.', ...(result.nextCursor ? [`next_cursor: ${result.nextCursor}`] : [])].join('\n');
-            return { text, structured: { documents: result.documents, next_cursor: result.nextCursor } };
+                [
+                    documentLine(doc, i),
+                    ...(sort === 'created' ? [`created ${doc.createdAt || 'unknown'}`] : []),
+                    ...(doc.pinned ? ['pinned'] : []),
+                ].join(' — '),
+                ...(doc.tags?.length ? [`   tags: ${doc.tags.join(', ')}`] : []),
+            ].join('\n'));
+            const filtered = Boolean(tagArg || untaggedArg);
+            const emptyText = result.truncated
+                ? 'No match in the Documents scanned.'
+                : (filtered ? 'No matching Document.' : 'No Documents.');
+            const text = [
+                lines.length ? lines.join('\n') : emptyText,
+                ...(result.nextCursor ? [`next_cursor: ${result.nextCursor}`] : []),
+                ...(result.truncated ? ['(Only the 5000 Documents per database in sort order were scanned for the tag filter.)'] : []),
+            ].join('\n');
+            return {
+                text,
+                structured: {
+                    documents: result.documents,
+                    next_cursor: result.nextCursor,
+                    ...(result.truncated !== undefined ? { truncated: result.truncated } : {}),
+                },
+            };
         },
     },
     {
@@ -511,6 +547,8 @@ export function routes(router) {
             sort: first(req.query.sort),
             pinnedOnly: flag(req, 'pinnedOnly'),
             updatedAfter: first(req.query.updatedAfter),
+            tag: queryArray(req.query.tag),
+            untagged: req.query.untagged !== undefined ? flag(req, 'untagged') : undefined,
             includeTrash: wantsTrash(req),
         }));
     }));
@@ -767,11 +805,13 @@ export const paths = {
                 query('sort', { type: 'string', enum: ['updated', 'created', 'title'], default: 'updated' }, 'A cursor only continues the sort it came from'),
                 query('pinnedOnly', { type: 'boolean', default: false }),
                 query('updatedAfter', { type: 'string', format: 'date-time' }, 'Only Documents updated after this time'),
+                { name: 'tag', in: 'query', required: false, style: 'form', explode: true, schema: { type: 'array', items: { type: 'string' } }, description: 'Repeated tag query params (all must match); cannot be combined with untagged' },
+                query('untagged', { type: 'boolean', default: false }, 'Only Documents with no tags; cannot be combined with tag'),
                 query('limit', { type: 'integer', default: 50, maximum: 200 }),
                 query('cursor', { type: 'string' }),
                 query('includeTrash', { type: 'boolean', default: false }),
             ],
-            responses: { 200: json({ type: 'object', properties: { documents: { type: 'array', items: listedSummary }, nextCursor: { type: ['string', 'null'] } } }), ...errors },
+            responses: { 200: json({ type: 'object', properties: { documents: { type: 'array', items: listedSummary }, nextCursor: { type: ['string', 'null'] }, truncated: { type: 'boolean' } } }), ...errors },
         },
         post: {
             operationId: 'createDocument',

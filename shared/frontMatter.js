@@ -311,11 +311,11 @@ function scalarValue(value) {
  * @param {string} inner
  * @returns {string[]}
  */
-function inlineItems(inner) {
+function inlineItems(inner, limit = MAX_TAGS_PER_DOCUMENT) {
     const items = [];
     let from = 0;
     let itemStart = true;
-    for (let i = 0; i < inner.length && items.length <= MAX_TAGS_PER_DOCUMENT; i += 1) {
+    for (let i = 0; i < inner.length && items.length <= limit; i += 1) {
         const ch = inner[i];
         if (itemStart && (ch === '"' || ch === "'")) {
             const end = quotedScalarEnd(inner, i);
@@ -330,7 +330,7 @@ function inlineItems(inner) {
             itemStart = false;
         }
     }
-    if (items.length <= MAX_TAGS_PER_DOCUMENT) items.push(inner.slice(from));
+    if (items.length <= limit) items.push(inner.slice(from));
     return items;
 }
 
@@ -343,13 +343,16 @@ function isTopLevelKeyLine(line) {
 /**
  * The raw values a Document's front matter declares under `tags`, in order.
  * @param {string} markdown
+ * @param {{ uncapped?: boolean }} [options]
  * @returns {string[]}
  */
-function rawTagValues(markdown) {
+function rawTagValues(markdown, { uncapped = false } = {}) {
     if (!markdown || typeof markdown !== 'string') return [];
     const lines = markdown.split(/\r?\n/);
     const { start, end } = findFrontMatterBlock(lines);
     if (start === -1) return [];
+    const inlineLimit = uncapped ? Number.POSITIVE_INFINITY : MAX_TAGS_PER_DOCUMENT;
+    const blockLimit = uncapped ? Number.POSITIVE_INFINITY : MAX_TAGS_PER_DOCUMENT * 2;
 
     for (let idx = start + 1; idx < end; idx += 1) {
         const line = lines[idx];
@@ -360,7 +363,7 @@ function rawTagValues(markdown) {
             if (value[0] === '[') {
                 // An unclosed inline list is a typo, not a tag named "[a, b".
                 if (value[value.length - 1] !== ']') return [];
-                return inlineItems(value.slice(1, -1)).map(scalarValue);
+                return inlineItems(value.slice(1, -1), inlineLimit).map(scalarValue);
             }
             // `tags: - work` was meant as a list item.
             if (value.startsWith('- ')) return [scalarValue(value.slice(2))];
@@ -368,7 +371,7 @@ function rawTagValues(markdown) {
         }
         // A block list on the following lines, up to the next key.
         const values = [];
-        for (let item = idx + 1; item < end && values.length <= MAX_TAGS_PER_DOCUMENT * 2; item += 1) {
+        for (let item = idx + 1; item < end && values.length <= blockLimit; item += 1) {
             const trimmed = lines[item].trim();
             if (!trimmed || trimmed[0] === '#' || trimmed === '-') continue;
             if (!trimmed.startsWith('- ')) break;
@@ -377,6 +380,21 @@ function rawTagValues(markdown) {
         return values;
     }
     return [];
+}
+
+/** Uncapped tag entries for lossless mutation (never silently drops tags past MAX_TAGS_PER_DOCUMENT). */
+function readAllTagEntries(markdown) {
+    const seen = new Set();
+    const entries = [];
+    for (const raw of rawTagValues(markdown, { uncapped: true })) {
+        const label = tagDisplayName(raw);
+        if (label === null) continue;
+        const name = label.toLowerCase();
+        if (seen.has(name)) continue;
+        seen.add(name);
+        entries.push({ name, label });
+    }
+    return entries;
 }
 
 /**
@@ -415,4 +433,203 @@ export function readTagEntries(markdown) {
  */
 export function readTags(markdown) {
     return readTagEntries(markdown).map((entry) => entry.name);
+}
+
+const YAML_RESERVED_SCALARS = new Set(['~', 'null', 'true', 'false', 'yes', 'no']);
+
+/**
+ * Format one tag label as a YAML scalar so {@link readTagEntries} reads back
+ * the exact same label (including commas, colons, hashes, quotes and spaces).
+ * @param {string} label
+ * @returns {string}
+ */
+function formatYamlTagScalar(label) {
+    if (
+        !label
+        || YAML_RESERVED_SCALARS.has(label.toLowerCase())
+        || /[,[\]{}#:"'\\]/.test(label)
+        || /^[-?!&*%@`|>]/.test(label)
+    ) {
+        const escaped = label.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        return `"${escaped}"`;
+    }
+    return label;
+}
+
+/**
+ * Locate the existing `tags` key and its style (`flow` or `block`) inside a
+ * front matter block's lines.
+ */
+function locateTagsSection(lines, start, end) {
+    for (let idx = start + 1; idx < end; idx += 1) {
+        const line = lines[idx];
+        if (!isTopLevelKeyLine(line) || lineKey(line).toLowerCase() !== 'tags') continue;
+        const keyName = lineKey(line);
+        const value = stripComment(line.slice(line.indexOf(':') + 1));
+        if (value) {
+            if (value[0] === '[' && value[value.length - 1] === ']') {
+                return { keyLineIndex: idx, sectionEnd: idx + 1, keyName, style: 'flow', blockIndent: '  ' };
+            }
+            return { keyLineIndex: idx, sectionEnd: idx + 1, keyName, style: 'flow', blockIndent: '  ' };
+        }
+        // Empty value after `tags:`: scan following block list items.
+        let sectionEnd = idx + 1;
+        let blockIndent = '  ';
+        let sawBlockItem = false;
+        for (let item = idx + 1; item < end; item += 1) {
+            const raw = lines[item];
+            const trimmed = raw.trim();
+            if (!trimmed || trimmed[0] === '#') {
+                sectionEnd = item + 1;
+                continue;
+            }
+            if (trimmed === '-' || trimmed.startsWith('- ')) {
+                if (!sawBlockItem) {
+                    const indentMatch = /^([ \t]*)/.exec(raw);
+                    blockIndent = indentMatch ? indentMatch[1] : '  ';
+                    sawBlockItem = true;
+                }
+                sectionEnd = item + 1;
+                continue;
+            }
+            break;
+        }
+        // Trim trailing blank lines from the section so neighboring keys keep their spacing.
+        while (sectionEnd > idx + 1 && !lines[sectionEnd - 1].trim()) sectionEnd -= 1;
+        return {
+            keyLineIndex: idx,
+            sectionEnd,
+            keyName,
+            style: sawBlockItem ? 'block' : 'flow',
+            blockIndent,
+        };
+    }
+    return null;
+}
+
+function renderTagsSection(labels, { keyName = 'tags', style = 'flow', blockIndent = '  ' } = {}) {
+    if (style === 'block') {
+        return [`${keyName}:`, ...labels.map((label) => `${blockIndent}- ${formatYamlTagScalar(label)}`)];
+    }
+    return [`${keyName}: [${labels.map(formatYamlTagScalar).join(', ')}]`];
+}
+
+/**
+ * Add tags to a Document's front matter `tags` list.
+ *
+ * Preserves existing list style (`flow` stays `[a, b]`, `block` stays `- a`; a
+ * new list is written as a flow list). Adding only tags already present (in
+ * canonical form) leaves the body byte-for-byte unchanged (`changed: false`).
+ * Adding tags that would exceed {@link MAX_TAGS_PER_DOCUMENT} refuses without
+ * mutating (`limitExceeded: true`).
+ *
+ * @param {string} markdown
+ * @param {string[]} tagsToAdd
+ * @returns {{ markdown: string, changed: boolean, tags: string[], limitExceeded: boolean }}
+ */
+export function addFrontMatterTags(markdown, tagsToAdd) {
+    const source = markdown ?? '';
+    const existing = readAllTagEntries(source);
+    const seen = new Set(existing.map((entry) => entry.name));
+    const toAdd = [];
+
+    for (const raw of tagsToAdd || []) {
+        const label = tagDisplayName(raw);
+        if (!label) continue;
+        const name = label.toLowerCase();
+        if (seen.has(name)) continue;
+        seen.add(name);
+        toAdd.push({ name, label });
+    }
+
+    if (toAdd.length === 0) {
+        return { markdown: source, changed: false, tags: existing.map((e) => e.name), limitExceeded: false };
+    }
+    if (existing.length + toAdd.length > MAX_TAGS_PER_DOCUMENT) {
+        return { markdown: source, changed: false, tags: existing.map((e) => e.name), limitExceeded: true };
+    }
+
+    const nextEntries = [...existing, ...toAdd];
+    const nextLabels = nextEntries.map((entry) => entry.label);
+    const newline = source.includes('\r\n') ? '\r\n' : '\n';
+    const lines = source.split(/\r?\n/);
+    const { start, end } = findFrontMatterBlock(lines);
+
+    if (start === -1) {
+        const rendered = renderTagsSection(nextLabels, { keyName: 'tags', style: 'flow' });
+        const block = [FRONT_MATTER_FENCE, ...rendered, FRONT_MATTER_FENCE];
+        const nextMarkdown = source
+            ? `${block.join(newline)}${newline}${newline}${source}`
+            : `${block.join(newline)}${newline}`;
+        return { markdown: nextMarkdown, changed: true, tags: nextEntries.map((e) => e.name), limitExceeded: false };
+    }
+
+    const section = locateTagsSection(lines, start, end);
+    if (!section) {
+        const rendered = renderTagsSection(nextLabels, { keyName: 'tags', style: 'flow' });
+        const nextLines = [...lines.slice(0, end), ...rendered, ...lines.slice(end)];
+        return { markdown: nextLines.join(newline), changed: true, tags: nextEntries.map((e) => e.name), limitExceeded: false };
+    }
+
+    const rendered = renderTagsSection(nextLabels, section);
+    const nextLines = [...lines.slice(0, section.keyLineIndex), ...rendered, ...lines.slice(section.sectionEnd)];
+    return { markdown: nextLines.join(newline), changed: true, tags: nextEntries.map((e) => e.name), limitExceeded: false };
+}
+
+/**
+ * Remove tags (matched in canonical form) from a Document's front matter `tags`
+ * list. Removing only absent tags leaves the body byte-for-byte unchanged
+ * (`changed: false`). When the last tag is removed, the `tags` key is removed
+ * too (and an empty front matter block is removed with its trailing blank line).
+ *
+ * @param {string} markdown
+ * @param {string[]} tagsToRemove
+ * @returns {{ markdown: string, changed: boolean, tags: string[] }}
+ */
+export function removeFrontMatterTags(markdown, tagsToRemove) {
+    const source = markdown ?? '';
+    const unwanted = new Set();
+    for (const raw of tagsToRemove || []) {
+        const name = canonicalTagName(raw);
+        if (name) unwanted.add(name);
+    }
+    const existing = readAllTagEntries(source);
+    if (unwanted.size === 0 || existing.length === 0) {
+        return { markdown: source, changed: false, tags: existing.map((e) => e.name) };
+    }
+
+    const kept = existing.filter((entry) => !unwanted.has(entry.name));
+    if (kept.length === existing.length) {
+        return { markdown: source, changed: false, tags: existing.map((e) => e.name) };
+    }
+
+    const newline = source.includes('\r\n') ? '\r\n' : '\n';
+    const lines = source.split(/\r?\n/);
+    const { start, end } = findFrontMatterBlock(lines);
+    if (start === -1) {
+        return { markdown: source, changed: false, tags: existing.map((e) => e.name) };
+    }
+
+    const section = locateTagsSection(lines, start, end);
+    if (!section) {
+        return { markdown: source, changed: false, tags: existing.map((e) => e.name) };
+    }
+
+    if (kept.length === 0) {
+        const inside = [...lines.slice(start + 1, section.keyLineIndex), ...lines.slice(section.sectionEnd, end)];
+        if (inside.every((line) => line.trim() === '')) {
+            let after = end + 1;
+            if (after < lines.length && lines[after].trim() === '') after += 1;
+            return { markdown: [...lines.slice(0, start), ...lines.slice(after)].join(newline), changed: true, tags: [] };
+        }
+        return {
+            markdown: [...lines.slice(0, start + 1), ...inside, ...lines.slice(end)].join(newline),
+            changed: true,
+            tags: [],
+        };
+    }
+
+    const rendered = renderTagsSection(kept.map((entry) => entry.label), section);
+    const nextLines = [...lines.slice(0, section.keyLineIndex), ...rendered, ...lines.slice(section.sectionEnd)];
+    return { markdown: nextLines.join(newline), changed: true, tags: kept.map((e) => e.name) };
 }

@@ -192,6 +192,11 @@ describe("templateStore – SQL patterns", () => {
     const body = functionBody("deleteTemplate");
     expect(body).toMatch(/DELETE\s+FROM\s+templates\s+WHERE\s+id\s*=\s*\?/);
   });
+
+  it("deleteTemplate removes the template's style_assignments rows in the same transaction", () => {
+    const body = functionBody("deleteTemplate");
+    expect(body).toMatch(/DELETE\s+FROM\s+style_assignments\s+WHERE\s+target_type\s*=\s*'template'\s+AND\s+target_id\s*=\s*\?/);
+  });
 });
 
 describe("templateStore – error handling", () => {

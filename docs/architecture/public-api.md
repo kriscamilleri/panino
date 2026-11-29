@@ -183,7 +183,7 @@ The tool and route names below are the MCP and REST forms of the same operation.
   - It runs on a healthy connection, and is refused during a live session.
   - To undo it, restore the returned `preRestoreRevisionId`.
 
-**Images** (`imageService.js`, core `image.js`).
+**Images** (`imageService.js`, `imageRewriter.js`, core `image.js`).
 - Images are listed, read and checked for usage per database.
 - `get_image` returns MCP image content, except SVG, which comes back as an embedded text
   resource.
@@ -192,6 +192,15 @@ The tool and route names below are the MCP and REST forms of the same operation.
   the declared type, which the app does not.
 - The Markdown returned carries the API path prefix (`/api/images/<id>` in production), as the
   editor writes it.
+- `rename_image` (`PATCH images/{id}`) updates only `images.filename` after normalizing and
+  checking the extension against the stored MIME type.
+- `replace_image` (`POST images/{id}/replace`) uploads a new image under a fresh id and
+  atomically rewrites safe Markdown image references in current Documents (including Trash) and
+  templates in the same database (capped at 200 bodies). Callers must first call
+  `get_image_usage` with `for_replacement: true` (`?forReplacement=true`) to obtain an opaque
+  `usage_token` binding the complete affected set; mismatches fail with `409 IMAGE_USAGE_CHANGED`.
+  Shared reference definitions and raw HTML `<img>` tags flag `IMAGE_REFERENCE_UNSUPPORTED`. The
+  old image is left untouched to be removed by the daily orphan prune (or `delete_image`).
 - `delete_image` is permanent. It is refused with `IMAGE_IN_USE` while any Document or template
   references the image (core `getImageUsage` counts templates, for the app's delete and prune
   too).
@@ -200,9 +209,13 @@ The tool and route names below are the MCP and REST forms of the same operation.
 
 **Templates, variables and PDF** (`libraryService.js`, core `documentPdf.js`,
 `shared/templateVariables.js`).
+- `create_template`, `update_template` and `delete_template` (`POST`/`PATCH`/`DELETE templates`)
+  manage templates and their default preview/print `style_assignments`. `delete_template` removes
+  both the template and its `style_assignments` rows in one transaction and returns a
+  `create_template`-ready recovery payload.
 - `create_document_from_template` makes a Document exactly as "New from template" does, from the
   same shared code. It takes `inputs` for `{{input:Label}}` placeholders.
-- `list_variables` returns one database's global variables.
+- `list_variables` returns one database's global variables (read-only).
 - `export_pdf` builds the request the way Export does:
   - print style resolution, the shared renderer, global variables, and DOMPurify;
   - then `renderPdf`, with its own sanitizing, SSRF rules, queue and deadline.
@@ -211,6 +224,34 @@ The tool and route names below are the MCP and REST forms of the same operation.
     may not import each other.
   - MCP returns an embedded `application/pdf` resource of up to 10 MB.
   - An account keeps at most two API exports in the shared queue (`PDF_BUSY` beyond).
+
+**Tags** (`tagService.js`, `shared/tagPalette.js`, `shared/frontMatter.js`).
+- `list_tags` (`GET tags`) scans up to 5000 Documents per database (excluding Trash unless
+  `include_trash` is set), returning counts, display names, palette colors (including styled tags
+  with count 0), and untagged counts.
+- `list_documents` and `query_documents_by_property` accept `tag` (JSON array on MCP, repeated
+  `?tag=` on REST, never split on commas) and `untagged` filters; `search_documents` supports
+  `is:untagged`. Document results include `tags`.
+- `set_tag_style` and `reset_tag_style` (`PUT`/`DELETE tags/{name}`) edit the `tags` table one
+  column at a time against the shared palette in `shared/tagPalette.js`.
+- `add_document_tags` and `remove_document_tags` (`POST`/`DELETE documents/{id}/tags`) edit the
+  front matter `tags` list through the shared writer in `shared/frontMatter.js`, preserving flow
+  or block list style and recording revisions.
+
+**Named styles** (`styleService.js`, `shared/stylePresets.js`, `shared/printStyleRules.js`,
+`pdfSanitize.js`).
+- `list_styles`, `get_style` (including read-only library Default styles via `default: true`),
+  `create_style`, `update_style`, `rename_style`, `delete_style` and `set_default_style`.
+- Every style write validates keys and print settings and sanitizes CSS (`sanitizeStylesheet` /
+  `sanitizeDeclarations`) and header/footer HTML (`sanitizeHeaderFooterHtml`) before storage.
+  Untouched inherited values that would change under cleaning are refused with
+  `STYLE_INHERITED_UNSAFE` unless `allow_cleanup: true`.
+- `rename_style` with `update_documents: true` scans uncapped outside the write lock (capped at
+  200 matches) and rechecks under the write lock (`STYLE_RENAME_CHANGED`) before atomically
+  rewriting front matter and recording revisions.
+- Changing or clearing a template's default style (including style deletion) advances the owning
+  template's `updated_at` in the same transaction.
+- `get_document` includes resolved `preview` and `print` styles (`document`, `folder` or `default`).
 
 **Load.** A Document can hold 2 MiB and the server is one Node process, so text handling that
 runs on Document lines must be linear in the line: no regular expression with two quantifiers

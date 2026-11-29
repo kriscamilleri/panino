@@ -24,6 +24,7 @@ import {
     documentSummary,
     locateDocument,
     notFound,
+    PROPERTY_SCAN_CAP,
     readFolders,
     readNote,
     requireAgentScope,
@@ -34,6 +35,7 @@ import {
     updateNote,
     writableDb,
 } from './serviceCore.js';
+import { parseTagListInput } from './tagService.js';
 import { documentAuthorship } from './authorship.js';
 import { countWords, hasCasedNonAscii, likeContains, likeShape } from './documentText.js';
 import { buildFolderIndex, parseLimit } from './keyUtils.js';
@@ -49,7 +51,7 @@ import {
 } from './propertyText.js';
 
 /** Documents read per database for a query or a key listing. */
-export const PROPERTY_SCAN_CAP = 5000;
+export { PROPERTY_SCAN_CAP };
 const MAX_SAMPLE_VALUES = 5;
 const AUTHOR_KEYS = ['created_by', 'modified_by'];
 
@@ -177,13 +179,17 @@ function scanTarget(target, {
     return { folderIndex, truncated, documents, wordCount: wordCounter(db) };
 }
 
-/** Front matter properties of some Documents of one database, read for a page of results. */
-function propertiesOf(db, ids) {
-    const result = new Map();
+/** Front matter properties and tags of some Documents of one database, read for a page of results. */
+function propertiesAndTagsOf(db, ids) {
+    const properties = new Map();
+    const tags = new Map();
     const rows = db.prepare(`SELECT id, substr(coalesce(content, ''), 1, ${FRONT_MATTER_SCAN_CHARS}) AS head
                                FROM notes WHERE id IN (SELECT value FROM json_each(?))`);
-    for (const row of rows.iterate(JSON.stringify(ids))) result.set(row.id, readProperties(row.head));
-    return result;
+    for (const row of rows.iterate(JSON.stringify(ids))) {
+        properties.set(row.id, readProperties(row.head));
+        tags.set(row.id, readTags(row.head ?? ''));
+    }
+    return { properties, tags };
 }
 
 /**
@@ -210,6 +216,7 @@ function summaryWithProperties(entry, target, folderIndex, builtIn) {
         spaceName: target.name,
         createdAt: entry.row.created_at,
         pinned: Boolean(entry.row.pinned),
+        tags: entry.tags || [],
         builtIn,
         properties: propertiesObject(entry.properties),
     };
@@ -279,14 +286,34 @@ export function listPropertyKeys(ctx, { space, folderId, includeTrash = false } 
 }
 
 /**
- * Documents whose properties satisfy a filter, most recently updated first. A Document
+ * Documents whose properties (and/or tags) satisfy a filter, most recently updated first. A Document
  * without front matter has every front matter key missing, so `missing` and `!=` consider
- * every Document, as built-in keys do.
+ * every Document, as built-in keys do. `filter` is optional when `tag` or `untagged` is given.
  */
-export function queryDocumentsByProperty(ctx, { filter, space, folderId, includeTrash = false, limit, offset } = {}) {
+export function queryDocumentsByProperty(ctx, { filter, tag, untagged, space, folderId, includeTrash = false, limit, offset } = {}) {
     requireAgentScope(ctx, 'read');
-    const parsed = parseFilter(filter);
-    if (!parsed.ok) throw new ApiError(400, 'INVALID_FILTER', parsed.error);
+    if (untagged !== undefined && untagged !== null && typeof untagged !== 'boolean') {
+        throw invalid('untagged must be true or false.');
+    }
+    const untaggedFlag = untagged === true;
+    const hasTagFilter = tag !== undefined && tag !== null;
+    if (hasTagFilter && untaggedFlag) {
+        throw invalid('tag and untagged cannot be combined.');
+    }
+    const requiredTags = hasTagFilter ? parseTagListInput(tag, { label: 'tag' }).canonical : null;
+
+    const hasFilter = typeof filter === 'string' && filter.trim().length > 0;
+    let parsed;
+    if (hasFilter) {
+        parsed = parseFilter(filter);
+        if (!parsed.ok) throw new ApiError(400, 'INVALID_FILTER', parsed.error);
+    } else if (requiredTags || untaggedFlag) {
+        parsed = { ok: true, conditions: [] };
+    } else {
+        parsed = parseFilter(filter);
+        throw new ApiError(400, 'INVALID_FILTER', parsed.error);
+    }
+
     const max = parseLimit(limit, 20, 100);
     const start = offset === undefined || offset === null || offset === '' ? 0 : Number(offset);
     if (!Number.isInteger(start) || start < 0) throw invalid('offset must be a whole number of at least 0.');
@@ -294,25 +321,33 @@ export function queryDocumentsByProperty(ctx, { filter, space, folderId, include
     const isBuiltIn = (condition) => builtIns.includes(condition.key.toLowerCase());
     const frontMatter = parsed.conditions.filter((condition) => !isBuiltIn(condition));
     const keys = requiredKeys(frontMatter);
+    if (requiredTags && !keys.includes('tags')) keys.push('tags');
     // Cheapest first: front matter and dates (in the row), then authors (an index lookup per
     // Document), then word counts (a body read per Document).
     const cheap = parsed.conditions.filter((condition) => !isBuiltIn(condition)
         || ['created_on', 'modified_on'].includes(condition.key.toLowerCase()));
     const byAuthor = parsed.conditions.filter((condition) => AUTHOR_KEYS.includes(condition.key.toLowerCase()));
     const byWords = parsed.conditions.filter((condition) => condition.key.toLowerCase() === 'word_count');
-    const anyDocument = builtIns.length > 0
+    const anyDocument = untaggedFlag
+        || builtIns.length > 0
         || parsed.conditions.some((condition) => condition.operator === 'missing' || condition.operator === '!=');
+    const needTagScan = Boolean(requiredTags || untaggedFlag);
 
     const matches = [];
     let truncated = false;
     for (const target of resolveMany(ctx, space)) {
         const result = scanTarget(target, {
-            includeTrash, folderId, keys, anyDocument, withProperties: frontMatter.length > 0,
+            includeTrash, folderId, keys, anyDocument, withProperties: frontMatter.length > 0, withTags: needTagScan,
         });
         truncated ||= result.truncated;
         const builtInOf = (entry, authors) => builtInProperties(entry.row, result.folderIndex, { authors });
-        let candidates = result.documents.filter((entry) => matchesFilter(
-            [...builtInEntries(builtInOf(entry)), ...(entry.properties || [])], cheap));
+        let candidates = result.documents.filter((entry) => {
+            if (requiredTags && !requiredTags.every((name) => (entry.tags || []).includes(name))) return false;
+            if (untaggedFlag && (entry.tags || []).length > 0) return false;
+            return cheap.length === 0 || matchesFilter(
+                [...builtInEntries(builtInOf(entry)), ...(entry.properties || [])], cheap,
+            );
+        });
         let authors = null;
         if (byAuthor.length && candidates.length) {
             authors = documentAuthorship(ctx, target, candidates.map((entry) => entry.row.id));
@@ -328,7 +363,7 @@ export function queryDocumentsByProperty(ctx, { filter, space, folderId, include
     matches.sort((a, b) => String(b.entry.row.updated_at || '').localeCompare(String(a.entry.row.updated_at || ''))
         || (a.entry.row.id < b.entry.row.id ? 1 : -1));
     const page = matches.slice(start, start + max);
-    // Built-in properties and front matter of the returned page, one batch per database;
+    // Built-in properties, front matter and tags of the returned page, one batch per database;
     // word counts and authors already read for the filter are reused.
     const byTarget = new Map();
     for (const match of page) {
@@ -339,16 +374,23 @@ export function queryDocumentsByProperty(ctx, { filter, space, folderId, include
     for (const [target, group] of byTarget) {
         const ids = group.map((match) => match.entry.row.id);
         const authors = group[0].authors ?? documentAuthorship(ctx, target, ids);
-        const properties = frontMatter.length ? null : propertiesOf(target.db, ids);
+        const needRead = !frontMatter.length || !needTagScan;
+        const headData = needRead ? propertiesAndTagsOf(target.db, ids) : null;
         for (const match of group) {
-            const entry = properties ? { ...match.entry, properties: properties.get(match.entry.row.id) || [] } : match.entry;
+            const entry = {
+                ...match.entry,
+                properties: frontMatter.length ? match.entry.properties : (headData.properties.get(match.entry.row.id) || []),
+                tags: needTagScan ? (match.entry.tags || []) : (headData.tags.get(match.entry.row.id) || []),
+            };
             const builtIn = builtInProperties(entry.row, match.result.folderIndex, { authors, wordCount: match.result.wordCount });
             documents.set(match, summaryWithProperties(entry, target, match.result.folderIndex, builtIn));
         }
     }
     return {
-        filter: filter.trim(),
+        filter: hasFilter ? filter.trim() : '',
         conditions: parsed.conditions,
+        ...(requiredTags ? { tag: requiredTags } : {}),
+        ...(untaggedFlag ? { untagged: true } : {}),
         total: matches.length,
         documents: page.map((match) => documents.get(match)),
         nextOffset: start + max < matches.length ? start + max : null,
@@ -358,43 +400,38 @@ export function queryDocumentsByProperty(ctx, { filter, space, folderId, include
 }
 
 /**
- * The Documents of one database that satisfy search `prop:` and `tag:` parts (docs/specs/active/
- * advanced-search.md §6.5): the property scan of `queryDocumentsByProperty`, with the same cap
- * and the same cheapest-first order of conditions, narrowed further by the search's own SQL
- * `filters` and ordered by its `score`. A negated part keeps the Documents its condition
- * refuses.
- *
- * @param {object} ctx
- * @param {object} target
- * @param {{ parts: Array<{ condition: { key: string, operator: string, value?: string }, negated: boolean }>,
- *   includeTrash: boolean, folderId?: string|null, filters?: Array<{ sql: string, params: unknown[] }>,
- *   score?: { sql: string, params: unknown[] } | null }} options
- * @returns {{ rows: object[], folderIndex: object, truncated: boolean, scanned: 'all'|'front_matter' }}
- *   rows in the scan's order, each with `title_score` when a score was given
+ * The Documents of one database that satisfy search `prop:`, `tag:` and `is:untagged` parts
+ * (docs/specs/active/advanced-search.md §6.5): the property scan of `queryDocumentsByProperty`,
+ * with the same cap and the same cheapest-first order of conditions, narrowed further by the
+ * search's own SQL `filters` and ordered by its `score`. A negated part keeps the Documents its
+ * condition refuses.
  */
 export function searchByProperties(ctx, target, {
-    parts, tagParts = [], includeTrash, folderId = null, filters = [], score = null,
+    parts, tagParts = [], untaggedParts = [], includeTrash, folderId = null, filters = [], score = null,
 }) {
     const isBuiltIn = (part) => part.condition.key.toLowerCase() in BUILT_IN_FILTER_KEYS;
     const frontMatter = parts.filter((part) => !isBuiltIn(part));
     const keys = requiredKeys(frontMatter.filter((part) => !part.negated).map((part) => part.condition));
     // A tag must sit under a `tags` key (prefilter only; readTags decides).
     if (tagParts.some((part) => !part.negated) && !keys.includes('tags')) keys.push('tags');
-    const anyDocument = tagParts.some((part) => part.negated) || parts.some((part) => part.negated || isBuiltIn(part)
-        || part.condition.operator === 'missing' || part.condition.operator === '!=');
+    const anyDocument = untaggedParts.length > 0
+        || tagParts.some((part) => part.negated)
+        || parts.some((part) => part.negated || isBuiltIn(part)
+            || part.condition.operator === 'missing' || part.condition.operator === '!=');
     const keyOf = (part) => part.condition.key.toLowerCase();
     const cheap = parts.filter((part) => !isBuiltIn(part) || ['created_on', 'modified_on'].includes(keyOf(part)));
     const byAuthor = parts.filter((part) => AUTHOR_KEYS.includes(keyOf(part)));
     const byWords = parts.filter((part) => keyOf(part) === 'word_count');
     const holds = (entries, group) => group.every((part) => matchesFilter(entries, [part.condition]) !== part.negated);
     const tagged = (entry) => tagParts.every((part) => (entry.tags || []).includes(part.name) !== part.negated);
+    const untaggedMatch = (entry) => untaggedParts.every((part) => ((entry.tags || []).length === 0) !== part.negated);
 
     const result = scanTarget(target, {
         includeTrash, folderId, keys, anyDocument, withProperties: frontMatter.length > 0, filters, score,
-        withTags: tagParts.length > 0,
+        withTags: tagParts.length > 0 || untaggedParts.length > 0,
     });
     const builtInOf = (entry, authors) => builtInProperties(entry.row, result.folderIndex, { authors });
-    let candidates = result.documents.filter((entry) => tagged(entry) && holds(
+    let candidates = result.documents.filter((entry) => tagged(entry) && untaggedMatch(entry) && holds(
         [...builtInEntries(builtInOf(entry)), ...(entry.properties || [])], cheap));
     if (byAuthor.length && candidates.length) {
         const authors = documentAuthorship(ctx, target, candidates.map((entry) => entry.row.id));

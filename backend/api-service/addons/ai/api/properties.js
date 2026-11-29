@@ -8,7 +8,7 @@ import {
     setDocumentProperty,
 } from '../propertyService.js';
 import { documentSummary, errors, idPath, json, jsonBody, spaceQuery, writeErrors } from './openapiKit.js';
-import { body, context, first, handler, spaceParam, wantsTrash } from './restKit.js';
+import { body, context, first, flag, handler, queryArray, spaceParam, wantsTrash } from './restKit.js';
 import {
     bool,
     documentLine,
@@ -107,21 +107,25 @@ export const tools = [
     {
         name: 'query_documents_by_property',
         title: 'Find Documents by property',
-        description: `Find Documents whose properties (built-in ones, or front matter "key: value" lines) match a filter, most recently updated first, with each Document's properties. ${FILTER_HELP}`,
+        description: `Find Documents whose properties (built-in ones, or front matter "key: value" lines) and/or tags match a filter, most recently updated first, with each Document's properties and tags. filter is optional when tag or untagged is given. ${FILTER_HELP}`,
         access: 'read',
         annotations: READ,
         inputSchema: object({
-            filter: str(`The filter. ${FILTER_HELP}`),
+            filter: str(`Optional when tag or untagged is given. ${FILTER_HELP}`),
+            tag: str('Optional. A non-empty JSON array of tag names (all must match), for example \'["Sales, EMEA","Q4"]\'. Cannot be combined with untagged.'),
+            untagged: bool('Optional. Default false. Set true to match only Documents with no tags. Cannot be combined with tag.'),
             space: str(SPACE_FOR_MANY),
             folder_id: str('Optional. Only Documents in this folder and its subfolders, or "root" for top-level Documents.'),
             include_trash: bool('Optional. Also match Documents in the Trash folder. Default false.'),
             limit: int('Optional. Most results to return, 1 to 100. Default 20.'),
             offset: int('Optional. Skip this many results (next_offset from the previous call). Default 0.'),
-        }, ['filter']),
+        }),
         run(ctx, args) {
             const get = reader(args);
             const result = queryDocumentsByProperty(ctx, {
-                filter: get('filter', 'string', { required: true }),
+                filter: get('filter', 'string'),
+                tag: get('tag', 'string'),
+                untagged: get('untagged', 'boolean'),
                 space: get('space', 'string'),
                 folderId: get('folder_id', 'string'),
                 includeTrash: get('include_trash', 'boolean') ?? false,
@@ -132,10 +136,18 @@ export const tools = [
                 const own = Object.entries(doc.properties).map(([key, value]) => `${key}: ${value}`);
                 const b = doc.builtIn;
                 const built = b ? [`${b.wordCount} words`, `created ${b.createdOn} ${b.createdBy?.text || ''}`.trim(), `modified ${b.modifiedOn} ${b.modifiedBy?.text || ''}`.trim()] : [];
-                return `${documentLine(doc, i)}\n   ${[...built, ...own].join('; ')}`;
+                const tagLine = doc.tags?.length ? `\n   tags: ${doc.tags.join(', ')}` : '';
+                return `${documentLine(doc, i)}\n   ${[...built, ...own].join('; ')}${tagLine}`;
             });
+            const emptyLine = result.truncated
+                ? 'No match in the Documents scanned.'
+                : (result.filter ? `No Documents match "${result.filter}".` : 'No matching Document.');
             const text = [
-                lines.length ? `${result.total} Document${result.total === 1 ? '' : 's'} match "${result.filter}".` : `No Documents match "${result.filter}".`,
+                lines.length
+                    ? (result.filter
+                        ? `${result.total} Document${result.total === 1 ? '' : 's'} match "${result.filter}".`
+                        : `${result.total} matching Document${result.total === 1 ? '' : 's'}.`)
+                    : emptyLine,
                 ...lines,
                 ...(result.nextOffset !== null ? [`next_offset: ${result.nextOffset}`] : []),
                 ...(result.truncated ? [result.scanned === 'all'
@@ -213,6 +225,8 @@ export function routes(router) {
     router.get('/properties/query', handler((req, res) => {
         res.json(queryDocumentsByProperty(context(req), {
             filter: first(req.query.filter),
+            tag: queryArray(req.query.tag),
+            untagged: req.query.untagged !== undefined ? flag(req, 'untagged') : undefined,
             space: spaceParam(req),
             folderId: first(req.query.folderId),
             includeTrash: wantsTrash(req),
@@ -273,7 +287,9 @@ export const paths = {
             summary: 'Documents whose front matter properties match a filter',
             description: FILTER_HELP,
             parameters: [
-                { name: 'filter', in: 'query', required: true, schema: { type: 'string', maxLength: 1000 }, example: 'status = draft AND priority >= 2' },
+                { name: 'filter', in: 'query', required: false, schema: { type: 'string', maxLength: 1000 }, example: 'status = draft AND priority >= 2', description: 'Optional when tag or untagged is given' },
+                { name: 'tag', in: 'query', required: false, style: 'form', explode: true, schema: { type: 'array', items: { type: 'string' } }, description: 'Repeated tag query params (all must match); cannot be combined with untagged' },
+                { name: 'untagged', in: 'query', required: false, schema: { type: 'boolean', default: false }, description: 'Only Documents with no tags; cannot be combined with tag' },
                 { ...spaceQuery, description: 'Space id, "personal", or "all" (default)' },
                 { name: 'folderId', in: 'query', schema: { type: 'string' } },
                 { name: 'includeTrash', in: 'query', schema: { type: 'boolean', default: false } },

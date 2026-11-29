@@ -42,9 +42,11 @@ answers 503 without them).
 | `propertyService.js`, `propertyText.js`, `authorship.js` | Properties: built-in (word count, created and modified on and by, from revision history) and front matter; the filter language (in `shared/propertyFilter.js`, re-exported by `propertyText.js`); `searchByProperties`, the property scan behind a search's `prop:` parts |
 | `folderService.js` | Folders and Trash: create, read, rename, move, trash, list Trash, restore (with `ai_trash_origins`) |
 | `revisionService.js`, `lineDiff.js` | Revision history: list, read, compare (Myers line diff), save a checkpoint, restore (core `restoreNoteRevision`) |
-| `imageService.js` | Images: list, read, usage, upload (core `storeImage`, plus a content check), delete if unused |
-| `libraryService.js` | Templates (read, create from), global variables (read), PDF export (core `documentPdf.js`) |
-| `api/` | One adapter per area (`documents`, `properties`, `folders`, `revisions`, `images`, `library`): MCP tools, REST routes, OpenAPI paths and next-step sentences; `toolKit.js`, `restKit.js`, `openapiKit.js` are the shared building blocks, `index.js` lists the areas |
+| `imageService.js`, `imageRewriter.js` | Images: list, read, usage (with optional `for_replacement` uncapped parse & token), upload (core `storeImage`, plus a content check), rename, transactional replace, delete if unused |
+| `libraryService.js` | Templates (list, read, create, update, delete with recovery payload, create Document from template), global variables (read), PDF export (core `documentPdf.js`) |
+| `tagService.js` | Tags: list with counts/colors/untagged counts, set/reset tag styles (`tags` table), add/remove front matter tags (`shared/frontMatter.js`) |
+| `styleService.js` | Named preview and print styles: list, read (named or read-only Default), create, update, rename (optional atomic Document front matter rewrite), delete, set folder/template defaults, Document style resolution |
+| `api/` | One adapter per area (`documents`, `properties`, `folders`, `revisions`, `images`, `library`, `tags`, `styles`): MCP tools, REST routes, OpenAPI paths and next-step sentences; `toolKit.js`, `restKit.js`, `openapiKit.js` are the shared building blocks, `index.js` lists the areas |
 | `restRoutes.js`, `openapi.js` | Mount every area's REST routes behind key authentication; merge their OpenAPI paths |
 | `mcp.js`, `mcpTools.js` | MCP protocol layer (2025 and 2026 revisions, stateless); every area's tools, the error mapping and the server instructions |
 | `agentAuth.js` | Resolves `pnk_` keys and `pna_` tokens, checks the switch, rate limit |
@@ -64,6 +66,7 @@ phrase queries give the same results as before. One example per part:
 | `title:` | `title:"team sync"` | the title only, whatever `in` says |
 | `in:` | `in:Projects/2026`, `in:"Acme Team/Contracts"` | that folder and below; a space name may lead (`My Notes` for the personal database); with `folderId`, only Documents in both |
 | `is:checklist` | `is:checklist` | at least one checklist item (SQL function `panino_has_checklist`, the shared rule) |
+| `is:untagged` | `is:untagged`, `-is:untagged` | Documents with no front matter tags (goes through the property scan like `tag:`) |
 | `prop:` | `prop:status=draft`, `prop:"due <= 2026-12-01"`, `prop:status="in progress"` | one property filter condition; also `word_count`, `created_on`, `modified_on`, `created_by`, `modified_by`. Goes through the property scan (5000 Documents per database, `truncated`, `scanned`) |
 | `-` | `-"old draft"`, `-in:Archive`, `-prop:status=done` | excludes, but only before a letter or a quote: `-5`, `--` and `-` alone stay words. Quote anything to search it literally: `"title:"`, `"-draft"` |
 | `in:Trash` | `budget in:Trash` | Trash is left out unless asked: `in:Trash`, `includeTrash`, or a `folderId` inside it |

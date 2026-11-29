@@ -21,6 +21,7 @@ import { scopeAllows, validateName } from './keyUtils.js';
 /** Largest Document body the API will write, in bytes (UTF-8). */
 export const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
 export const TREE_DOCUMENT_CAP = 5000;
+export const PROPERTY_SCAN_CAP = 5000;
 
 export class ApiError extends Error {
     /**
@@ -180,17 +181,17 @@ export function assertNoLiveSession(db, target, noteId) {
     }
 }
 
-export function assertExpected(note, expectedUpdatedAt) {
+export function assertExpected(row, expectedUpdatedAt, label = 'Document') {
     if (expectedUpdatedAt === undefined || expectedUpdatedAt === null) return;
-    if (typeof expectedUpdatedAt !== 'string' || note.updated_at !== expectedUpdatedAt) {
-        throw new ApiError(409, 'VERSION_CONFLICT', 'The Document changed since you read it. Read it again and retry.',
-            { currentUpdatedAt: note.updated_at });
+    if (typeof expectedUpdatedAt !== 'string' || row.updated_at !== expectedUpdatedAt) {
+        throw new ApiError(409, 'VERSION_CONFLICT', `The ${label} changed since you read it. Read it again and retry.`,
+            { currentUpdatedAt: row.updated_at });
     }
 }
 
 export function assertBodySize(content) {
     if (Buffer.byteLength(content, 'utf8') > MAX_DOCUMENT_BYTES) {
-        throw new ApiError(413, 'DOCUMENT_TOO_LARGE', 'Documents written through the API can be at most 2 MiB.');
+        throw new ApiError(413, 'DOCUMENT_TOO_LARGE', 'Documents and templates written through the API can be at most 2 MiB.');
     }
 }
 

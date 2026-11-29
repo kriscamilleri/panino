@@ -4,9 +4,13 @@
 // and append. REST and MCP (api/documents.js) are two adapters over these functions, so
 // every rule has one implementation; the shared rules are in serviceCore.js and the pure
 // text helpers in documentText.js.
+import { readTags } from '@panino/content-merge/front-matter';
+import { FRONT_MATTER_SCAN_CHARS } from '@panino/content-merge/property-filter';
 import { documentAuthorship } from './authorship.js';
 import { noteFolderChanged } from './folderService.js';
 import { readProperties } from './propertyText.js';
+import { resolveDocumentStyles } from './styleService.js';
+import { parseTagListInput } from './tagService.js';
 import { v4 as uuidv4 } from 'uuid';
 import { getAuthDb } from '../../db.js';
 import {
@@ -21,6 +25,7 @@ import {
     locateDocument,
     notFound,
     optionalText,
+    PROPERTY_SCAN_CAP,
     reachableTargets,
     readFolders,
     readNote,
@@ -286,7 +291,9 @@ export function searchDocuments(ctx, {
     // Fixed SQL fragments chosen by each part's type; the values are bound parameters.
     const textParts = parts.filter((part) => part.type === 'text');
     const conditions = textParts.map((part) => (part.negated ? negate(textPartCondition(part)) : textPartCondition(part)));
-    for (const part of parts.filter((item) => item.type === 'is')) {
+    const checklistParts = parts.filter((item) => item.type === 'is' && item.value === 'checklist');
+    const untaggedParts = parts.filter((item) => item.type === 'is' && item.value === 'untagged');
+    for (const part of checklistParts) {
         // A checklist item has a box, `[ ]` or `[x]` (LIKE folds the X): the function runs only
         // on bodies that have one, not on every body with a bracket (links).
         const has = {
@@ -300,10 +307,11 @@ export function searchDocuments(ctx, {
     const titleScore = scored.length ? scored.map((condition) => `(${condition.sql})`).join(' + ') : '0';
     const titleParams = scored.flatMap((condition) => condition.params);
     const folding = textParts.some((part) => hasCasedNonAscii(part.value));
-    const checklist = parts.some((part) => part.type === 'is');
+    const checklist = checklistParts.length > 0;
     const inParts = parts.filter((part) => part.type === 'in');
     const propParts = parts.filter((part) => part.type === 'prop');
     const tagParts = parts.filter((part) => part.type === 'tag');
+    const usesFrontMatterScan = propParts.length > 0 || tagParts.length > 0 || untaggedParts.length > 0;
     const named = inParts.map(() => false);
 
     const hits = [];
@@ -332,11 +340,12 @@ export function searchDocuments(ctx, {
             ...(after ? [{ sql: 'updated_at > ?', params: [after] }] : []),
         ];
 
-        if (propParts.length || tagParts.length) {
-            // A property or tag condition reads front matter: the property scan, capped, decides.
+        if (usesFrontMatterScan) {
+            // A property, tag or is:untagged condition reads front matter: the property scan, capped, decides.
             const found = searchByProperties(ctx, { ...target, db }, {
                 parts: propParts,
                 tagParts,
+                untaggedParts,
                 includeTrash: true,
                 folderId: folder,
                 filters: [...conditions, ...scopeConditions],
@@ -392,6 +401,7 @@ export function searchDocuments(ctx, {
         return {
             ...listedDocument(row, target, folderIndex),
             spaceName: target.name,
+            tags: readTags(content.slice(0, FRONT_MATTER_SCAN_CHARS)),
             matchedTitle: where !== 'content' && terms.length > 0 && termsIn(row.title, terms) === terms.length,
             matchCount: inBody.matchCount + inTitle,
             snippet: makeSnippet(content, firstInBody),
@@ -406,7 +416,7 @@ export function searchDocuments(ctx, {
         results,
         nextOffset: hits.length > skip + max ? skip + max : null,
         notices,
-        ...(propParts.length || tagParts.length ? { truncated, scanned } : {}),
+        ...(usesFrontMatterScan ? { truncated, scanned } : {}),
     };
 }
 
@@ -438,7 +448,7 @@ const LIST_ORDER = {
  * another sort is refused.
  */
 export function listDocuments(ctx, {
-    space, folderId, limit, cursor, includeTrash = false, sort, pinnedOnly, updatedAfter,
+    space, folderId, limit, cursor, includeTrash = false, sort, pinnedOnly, updatedAfter, tag, untagged,
 } = {}) {
     requireAgentScope(ctx, 'read');
     const order = oneOf(sort, LIST_SORTS, 'updated', 'sort');
@@ -449,6 +459,13 @@ export function listDocuments(ctx, {
         throw new ApiError(400, 'INVALID_INPUT', 'The cursor belongs to a list with another sort. Start again without a cursor.');
     }
     const pinned = optionalBoolean(pinnedOnly, 'pinned_only') ?? false;
+    const untaggedFlag = optionalBoolean(untagged, 'untagged') ?? false;
+    const hasTagFilter = tag !== undefined && tag !== null;
+    if (hasTagFilter && untaggedFlag) {
+        throw new ApiError(400, 'INVALID_INPUT', 'tag and untagged cannot be combined.');
+    }
+    const requiredTags = hasTagFilter ? parseTagListInput(tag, { label: 'tag' }).canonical : null;
+    const filteringByTags = Boolean(requiredTags || untaggedFlag);
     const after = isoTime(updatedAfter, 'updated_after');
     const folder = typeof folderId === 'string' && folderId ? folderId : undefined;
     const withTrash = includeTrash || folder !== undefined;
@@ -458,11 +475,40 @@ export function listDocuments(ctx, {
     const direction = descending ? 'DESC' : 'ASC';
 
     const items = [];
+    let truncated = false;
     for (const target of resolveMany(ctx, space)) {
         const db = target.db;
         const folders = readFolders(db);
         const folderIndex = buildFolderIndex(folders);
         const excluded = withTrash ? [] : trashFolderIds(folders, folderIndex);
+
+        if (filteringByTags) {
+            const rows = db.prepare(`
+                SELECT id, title, folder_id, pinned, created_at, updated_at,
+                       substr(coalesce(content, ''), 1, ${FRONT_MATTER_SCAN_CHARS}) AS head
+                  FROM notes
+                 WHERE (? IS NULL OR ${key} ${beyond} ? OR (${key} = ? AND id ${beyond} ?))
+                   AND (? IS NULL OR (CASE WHEN ? = 'root' THEN folder_id IS NULL ELSE folder_id = ? END))
+                   AND (folder_id IS NULL OR folder_id NOT IN (SELECT value FROM json_each(?)))
+                   AND (? = 0 OR pinned = 1)
+                   AND (? IS NULL OR updated_at > ?)
+                 ORDER BY ${key} ${direction}, id ${direction}
+                 LIMIT ?
+            `).all(
+                position ? 1 : null, position?.value ?? '', position?.value ?? '', position?.id ?? '',
+                folder ?? null, folder ?? null, folder ?? null,
+                JSON.stringify(excluded), pinned ? 1 : 0, after, after, PROPERTY_SCAN_CAP + 1,
+            );
+            if (rows.length > PROPERTY_SCAN_CAP) truncated = true;
+            for (const row of rows.slice(0, PROPERTY_SCAN_CAP)) {
+                const docTags = readTags(row.head ?? '');
+                if (requiredTags && !requiredTags.every((name) => docTags.includes(name))) continue;
+                if (untaggedFlag && docTags.length > 0) continue;
+                items.push({ row, summary: { ...listedDocument(row, target, folderIndex), tags: docTags } });
+            }
+            continue;
+        }
+
         const rows = db.prepare(`
             SELECT id, title, folder_id, pinned, created_at, updated_at FROM notes
              WHERE (? IS NULL OR ${key} ${beyond} ? OR (${key} = ? AND id ${beyond} ?))
@@ -477,13 +523,33 @@ export function listDocuments(ctx, {
             folder ?? null, folder ?? null, folder ?? null,
             JSON.stringify(excluded), pinned ? 1 : 0, after, after, max + 1,
         );
-        for (const row of rows) items.push({ row, summary: listedDocument(row, target, folderIndex) });
+        for (const row of rows) items.push({ row, target, summary: listedDocument(row, target, folderIndex) });
     }
     items.sort((a, b) => compare(a.row, b.row));
     const page = items.slice(0, max);
+
+    if (!filteringByTags && page.length > 0) {
+        const byTarget = new Map();
+        for (const item of page) {
+            if (!byTarget.has(item.target)) byTarget.set(item.target, []);
+            byTarget.get(item.target).push(item);
+        }
+        for (const [target, group] of byTarget) {
+            const ids = group.map((item) => item.row.id);
+            const heads = target.db.prepare(
+                `SELECT id, substr(coalesce(content, ''), 1, ${FRONT_MATTER_SCAN_CHARS}) AS head FROM notes WHERE id IN (SELECT value FROM json_each(?))`,
+            ).all(JSON.stringify(ids));
+            const tagsById = new Map(heads.map((row) => [row.id, readTags(row.head ?? '')]));
+            for (const item of group) {
+                item.summary.tags = tagsById.get(item.row.id) || [];
+            }
+        }
+    }
+
     return {
         documents: page.map((item) => item.summary),
         nextCursor: items.length > max ? encodeListCursor(order, page[page.length - 1].row) : null,
+        ...(filteringByTags ? { truncated } : {}),
     };
 }
 
@@ -559,9 +625,12 @@ export function getDocument(ctx, {
         range = { startLine: from, endLine: Math.min(last ?? totalLines, totalLines) };
     }
 
+    const folderIndex = buildFolderIndex(readFolders(target.db));
     const document = {
-        ...fullDocument(note, target, buildFolderIndex(readFolders(target.db))),
+        ...fullDocument(note, target, folderIndex),
         ...stats,
+        tags: readTags(content.slice(0, FRONT_MATTER_SCAN_CHARS)),
+        styles: resolveDocumentStyles(target.db, note, folderIndex),
         revisionCount: revisionCount(target.db, note.id),
         createdBy: authors?.createdBy ?? null,
         modifiedBy: authors?.modifiedBy ?? null,
