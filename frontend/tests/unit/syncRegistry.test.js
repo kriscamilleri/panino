@@ -122,6 +122,30 @@ const hex = (uuid) => uuid.replace(/-/g, '');
 const spaceFile = (spaceId, userId = USER_ID) => `pn-s-${hex(spaceId)}-${hex(userId).slice(0, 12)}.db`;
 const SPACE_FILE = spaceFile(SPACE_ID);
 
+describe('template initialization', () => {
+  it.each(['existing empty table', 'existing populated table', 'new table'])(
+    'does not seed a %s before sync or after reopening',
+    async (tableState) => {
+      setActivePinia(createPinia());
+      const store = useSyncStore();
+      const database = fakeDatabase('a'.repeat(32));
+      const originalExecO = database.execO.getMockImplementation();
+      database.execO.mockImplementation(async (sql) => {
+        if (sql.includes("PRAGMA table_info('templates')") && tableState === 'new table') return [];
+        if (sql.includes('COUNT(*) AS cnt FROM templates')) {
+          return [{ cnt: tableState === 'existing populated table' ? 2 : 0 }];
+        }
+        return originalExecO(sql);
+      });
+
+      await store.ensureTemplatesSchema(database);
+      await store.ensureTemplatesSchema(database);
+
+      expect(database.exec.mock.calls.some(([sql]) => /\b(?:INSERT\s+INTO|DELETE\s+FROM|UPDATE)\s+templates\b/i.test(sql))).toBe(false);
+    },
+  );
+});
+
 beforeEach(() => {
   setActivePinia(createPinia());
   localStorage.clear();

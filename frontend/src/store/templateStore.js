@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { useSyncStore } from "./syncStore";
 import { useUiStore } from "./uiStore";
 import { v4 as uuidv4 } from "uuid";
+import { defaultTemplates } from "@/utils/defaultTemplates";
 
 export const useTemplateStore = defineStore("templateStore", () => {
   const syncStore = useSyncStore();
@@ -65,6 +66,25 @@ export const useTemplateStore = defineStore("templateStore", () => {
       return id;
     } catch (err) {
       uiStore.addToast("Failed to create template.", "error");
+      throw err;
+    }
+  }
+
+  async function addStarterTemplates(dbKey) {
+    const now = new Date().toISOString();
+    try {
+      await syncStore.repository(dbKey).transaction(async (repo) => {
+        for (const template of defaultTemplates) {
+          await repo.exec(
+            "INSERT INTO templates (id, name, content, title_pattern, default_folder_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [uuidv4(), template.name, template.content, template.titlePattern, template.defaultFolderId, now, now],
+          );
+        }
+      });
+      await loadTemplates(dbKey);
+      uiStore.addToast("Starter templates added.", "success");
+    } catch (err) {
+      uiStore.addToast("Failed to add starter templates.", "error");
       throw err;
     }
   }
@@ -149,6 +169,7 @@ export const useTemplateStore = defineStore("templateStore", () => {
     activeDbKey,
     loadTemplates,
     createTemplate,
+    addStarterTemplates,
     updateTemplate,
     duplicateTemplate,
     deleteTemplate,
