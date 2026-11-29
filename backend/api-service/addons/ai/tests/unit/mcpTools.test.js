@@ -23,19 +23,31 @@ const AREA_TOOLS = {
     },
     images: {
         read: ['list_images', 'get_image', 'get_image_usage'],
-        write: ['upload_image', 'delete_image'],
+        write: ['upload_image', 'rename_image', 'replace_image', 'delete_image'],
     },
     library: {
         read: ['list_templates', 'get_template', 'list_variables', 'export_pdf'],
-        write: ['create_document_from_template'],
+        write: ['create_template', 'update_template', 'delete_template', 'create_document_from_template'],
+    },
+    tags: {
+        read: ['list_tags'],
+        write: ['set_tag_style', 'reset_tag_style', 'add_document_tags', 'remove_document_tags'],
+    },
+    styles: {
+        read: ['list_styles', 'get_style'],
+        write: ['create_style', 'update_style', 'rename_style', 'delete_style', 'set_default_style'],
     },
 };
 const READ_TOOLS = Object.values(AREA_TOOLS).flatMap((area) => area.read);
 const WRITE_TOOLS = Object.values(AREA_TOOLS).flatMap((area) => area.write);
 // Writes that replace or remove something (spec §3): a body, a name, a property value.
 const DESTRUCTIVE_TOOLS = [
-    'update_document', 'edit_document', 'restore_revision', 'delete_image',
+    'update_document', 'edit_document', 'restore_revision',
+    'rename_image', 'replace_image', 'delete_image',
     'rename_folder', 'set_document_property', 'remove_document_property',
+    'update_template', 'delete_template',
+    'set_tag_style', 'reset_tag_style', 'add_document_tags', 'remove_document_tags',
+    'update_style', 'rename_style', 'delete_style', 'set_default_style',
 ];
 
 describe('MCP tool definitions', () => {

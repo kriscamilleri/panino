@@ -127,7 +127,13 @@ export const useTemplateStore = defineStore("templateStore", () => {
 
   async function deleteTemplate(dbKey, id) {
     try {
-      await syncStore.repository(dbKey).transaction((repo) => repo.exec("DELETE FROM templates WHERE id = ?", [id]));
+      await syncStore.repository(dbKey).transaction(async (repo) => {
+        await repo.exec(
+          "DELETE FROM style_assignments WHERE target_type = 'template' AND target_id = ?",
+          [id],
+        );
+        await repo.exec("DELETE FROM templates WHERE id = ?", [id]);
+      });
       await loadTemplates(dbKey);
       uiStore.addToast("Template deleted.", "success");
     } catch (err) {

@@ -114,8 +114,8 @@ describe('parseSearchQuery', () => {
         expect(parsed.notices).toEqual([
             'title: needs a word or phrase, e.g. title:kickoff',
             'in: needs a folder, e.g. in:Projects/2026',
-            'is:archived is not known; use is:checklist',
-            'is: needs a value, e.g. is:checklist',
+            'is:archived is not known; use is:checklist or is:untagged',
+            'is: needs a value, e.g. is:checklist or is:untagged',
             'tag: needs a tag name, e.g. tag:urgent',
             `tag:${'x'.repeat(51)} is longer than a tag name can be (50 characters)`,
             'prop: needs a condition, e.g. prop:status=draft',
@@ -125,6 +125,10 @@ describe('parseSearchQuery', () => {
         ]);
         // The API has revision history, so author conditions are kept there.
         expect(parseSearchQuery('prop:created_by=Kris', { context: 'api' }).parts[0].type).toBe('prop');
+        expect(kinds('is:untagged -is:untagged')).toEqual([
+            { type: 'is', value: 'untagged', negated: false },
+            { type: 'is', value: 'untagged', negated: true },
+        ]);
     });
 
     it('reads tag: with the canonical tag name', () => {

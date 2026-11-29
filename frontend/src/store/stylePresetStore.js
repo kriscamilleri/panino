@@ -174,6 +174,11 @@ export const useStylePresetStore = defineStore('stylePresetStore', () => {
     try {
       await syncStore.repository(dbKey).transaction(async (repo) => {
         await repo.exec(
+          `UPDATE templates SET updated_at = ?
+           WHERE id IN (SELECT target_id FROM style_assignments WHERE target_type = 'template' AND preset_id = ?)`,
+          [now, id],
+        )
+        await repo.exec(
           'UPDATE style_assignments SET preset_id = NULL, updated_at = ? WHERE preset_id = ?',
           [now, id],
         )
@@ -188,18 +193,28 @@ export const useStylePresetStore = defineStore('stylePresetStore', () => {
 
   /**
    * Set or clear (`presetId` null) the default style of a folder or template.
+   * Setting the same effective assignment is a no-op. Changing a template's
+   * default advances that template's `updated_at` in the same transaction.
    */
   async function setAssignment(dbKey, targetType, targetId, kind, presetId) {
     const id = assignmentId(targetType, targetId, kind)
-    if (presetId && !findPreset(dbKey, presetId)) throw new Error('That style no longer exists.')
-    await syncStore.repository(dbKey).transaction((repo) => repo.exec(
-      `INSERT INTO style_assignments (id, target_type, target_id, kind, preset_id, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET preset_id = excluded.preset_id, updated_at = excluded.updated_at`,
-      [id, targetType, targetId, kind, presetId || null, new Date().toISOString()],
-    ))
+    const normalized = presetId || null
+    if (normalized && !findPreset(dbKey, normalized)) throw new Error('That style no longer exists.')
+    if (assignmentFor(dbKey, targetType, targetId, kind) === normalized) return
+    const now = new Date().toISOString()
+    await syncStore.repository(dbKey).transaction(async (repo) => {
+      await repo.exec(
+        `INSERT INTO style_assignments (id, target_type, target_id, kind, preset_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET preset_id = excluded.preset_id, updated_at = excluded.updated_at`,
+        [id, targetType, targetId, kind, normalized, now],
+      )
+      if (targetType === 'template') {
+        await repo.exec('UPDATE templates SET updated_at = ? WHERE id = ?', [now, targetId])
+      }
+    })
     const library = libraries.value.get(dbKey)
-    if (library) library.assignments.set(id, presetId || null)
+    if (library) library.assignments.set(id, normalized)
     else await loadLibrary(dbKey)
   }
 

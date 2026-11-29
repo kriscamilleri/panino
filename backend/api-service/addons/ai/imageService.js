@@ -3,8 +3,10 @@
 // Storing, listing, usage and deletion are the app's own functions in image.js, so the
 // limits, quota, upload roots and UUID storage names are the app's. On top of them the
 // API checks that uploaded bytes are the type they claim to be (the app does not).
+import crypto from 'crypto';
 import fs from 'fs';
-import { validate as validateUuid } from 'uuid';
+import path from 'path';
+import { v4 as uuidv4, validate as validateUuid } from 'uuid';
 import {
     allowedMimeForFilename,
     databaseImageTarget,
@@ -21,16 +23,30 @@ import {
     listImages as listDatabaseImages,
     matchesAllowedExtension,
     MAX_IMAGE_SIZE_BYTES,
+    normalizeOriginalFilename,
     storeImage,
 } from '../../image.js';
-import { resolveStoredImagePath, toCanonicalImageUrl } from '../../spaceStorage.js';
+import { resolveDatabaseUploadRoot, resolveStoredImagePath, toCanonicalImageUrl } from '../../spaceStorage.js';
 import { apiBaseUrl } from './config.js';
-import { announce, ApiError, reachableTargets, requireAgentScope, resolveOne, writableDb } from './serviceCore.js';
+import { analyzeImageReferences, rewriteImageReferences } from './imageRewriter.js';
+import {
+    announce,
+    ApiError,
+    assertNoLiveSession,
+    reachableTargets,
+    requireAgentScope,
+    resolveOne,
+    snapshotAfter,
+    snapshotBefore,
+    writableDb,
+} from './serviceCore.js';
 
 export { IMAGE_PRUNE_MIN_AGE_DAYS, MAX_IMAGE_SIZE_BYTES };
 
 /** Most Documents get_image_usage and IMAGE_IN_USE list. */
 export const USAGE_LIST_CAP = 50;
+/** Most Documents + templates replace_image may rewrite in one call. */
+export const REPLACE_BODY_CAP = 200;
 const MAX_FILENAME_LENGTH = 255;
 const MAX_SEARCH_LENGTH = 200;
 const IMAGE_COLUMNS = 'id, filename, mime_type, size_bytes, created_at, path';
@@ -207,15 +223,92 @@ export function readImage(ctx, { id, space } = {}) {
     return { image: { ...image, mimeType: String(storedMimeType).toLowerCase() }, buffer };
 }
 
+function escapeLike(value) {
+    return String(value).replace(/[!%_]/g, '!$&');
+}
+
+function sha256Hex(text) {
+    return crypto.createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
+}
+
+function computeReplacementToken(dbKey, imageId, affectedBodies) {
+    const entries = affectedBodies.map((body) => [body.type, body.id, body.updatedAt ?? '', body.contentDigest]);
+    const payload = JSON.stringify({ v: 1, dbKey, imageId: String(imageId).toLowerCase(), bodies: entries });
+    return `r1:${crypto.createHash('sha256').update(payload, 'utf8').digest('hex')}`;
+}
+
+/**
+ * Complete, uncapped scan of every current Document (including Trash) and
+ * template in `db` that references `imageId` via Markdown image syntax (or an
+ * unsupported rendered reference). Used identically by `get_image_usage` with
+ * `for_replacement: true` and by `replace_image`.
+ */
+function scanReplacementUsage(db, target, imageId) {
+    const pattern = `%/images/${escapeLike(imageId)}%`;
+    const affected = [];
+
+    const noteRows = db.prepare(`
+        SELECT id, title, content, updated_at
+          FROM notes
+         WHERE content LIKE ? ESCAPE '!'
+         ORDER BY id ASC
+    `).all(pattern);
+    for (const row of noteRows) {
+        const analysis = analyzeImageReferences(row.content ?? '', imageId, target.spaceId);
+        if (analysis.spans.length === 0 && !analysis.unsupported) continue;
+        affected.push({
+            type: 'document',
+            id: row.id,
+            title: row.title ?? '',
+            updatedAt: row.updated_at ?? null,
+            content: row.content ?? '',
+            contentDigest: sha256Hex(row.content ?? ''),
+            matches: analysis.spans.length,
+            unsupported: analysis.unsupported,
+        });
+    }
+
+    let templateRows;
+    try {
+        templateRows = db.prepare(`
+            SELECT id, name, content, updated_at
+              FROM templates
+             WHERE content LIKE ? ESCAPE '!'
+             ORDER BY id ASC
+        `).all(pattern);
+    } catch {
+        templateRows = [];
+    }
+    for (const row of templateRows) {
+        const analysis = analyzeImageReferences(row.content ?? '', imageId, target.spaceId);
+        if (analysis.spans.length === 0 && !analysis.unsupported) continue;
+        affected.push({
+            type: 'template',
+            id: row.id,
+            name: row.name ?? '',
+            updatedAt: row.updated_at ?? null,
+            content: row.content ?? '',
+            contentDigest: sha256Hex(row.content ?? ''),
+            matches: analysis.spans.length,
+            unsupported: analysis.unsupported,
+        });
+    }
+
+    affected.sort((a, b) => (a.type === b.type ? a.id.localeCompare(b.id) : a.type.localeCompare(b.type)));
+    return affected;
+}
+
 /**
  * The Documents and templates in the image's database whose text references it. A
  * template counts: Documents made from it would show the image.
+ * When `forReplacement` is true, also runs the complete uncapped Markdown parse
+ * and attaches `replacement` (with `usageToken` when within REPLACE_BODY_CAP).
  */
-export function getImageUsageReport(ctx, { id, space } = {}) {
+export function getImageUsageReport(ctx, { id, space, forReplacement = false } = {}) {
     requireAgentScope(ctx, 'read');
     const { target, row } = locateImage(ctx, space, id);
     const usage = getImageUsage(target.db, row.id, { limit: USAGE_LIST_CAP });
-    return {
+    const base = {
         image: imageShape(row, target, usage.count),
         usageCount: usage.count,
         documentCount: usage.documentCount,
@@ -223,6 +316,32 @@ export function getImageUsageReport(ctx, { id, space } = {}) {
         documents: usageDocuments(usage),
         templates: usageTemplates(usage),
         truncated: usage.documentCount > usage.notes.length || usage.templateCount > usage.templates.length,
+    };
+    if (!forReplacement) return base;
+
+    const affected = scanReplacementUsage(target.db, target, row.id);
+    const count = affected.length;
+    const truncated = count > REPLACE_BODY_CAP;
+    const shown = truncated ? affected.slice(0, REPLACE_BODY_CAP) : affected;
+    const unsupportedCount = affected.filter((item) => item.unsupported).length;
+    return {
+        ...base,
+        replacement: {
+            documents: shown
+                .filter((item) => item.type === 'document')
+                .map(({ id: docId, title, updatedAt, matches, unsupported }) => ({
+                    id: docId, title, updatedAt, matches, ...(unsupported ? { unsupported: true } : {}),
+                })),
+            templates: shown
+                .filter((item) => item.type === 'template')
+                .map(({ id: tplId, name, updatedAt, matches, unsupported }) => ({
+                    id: tplId, name, updatedAt, matches, ...(unsupported ? { unsupported: true } : {}),
+                })),
+            count,
+            truncated,
+            unsupportedCount,
+            usageToken: truncated ? null : computeReplacementToken(target.dbKey, row.id, affected),
+        },
     };
 }
 
@@ -342,6 +461,204 @@ export function uploadImage(ctx, { space, filename, mimeType, data, buffer } = {
     }
     announce(ctx, target);
     return { image: imageShape(stored, target, 0), pruneAfterDays: IMAGE_PRUNE_MIN_AGE_DAYS };
+}
+
+/** Normalize a rename filename: repair multipart Latin-1, strip any directory path, check bounds. */
+export function normalizeRenameFilename(value) {
+    if (typeof value !== 'string' || !value.trim()) {
+        throw new ApiError(400, 'INVALID_INPUT', 'filename is required, for example "diagram.png".');
+    }
+    const repaired = normalizeOriginalFilename(value.trim());
+    const base = path.posix.basename(repaired.replace(/\\/g, '/')).trim();
+    // eslint-disable-next-line no-control-regex
+    if (!base || base === '.' || base === '..' || base.length > MAX_FILENAME_LENGTH || /[\u0000-\u001f\u007f]/.test(base)) {
+        throw new ApiError(400, 'INVALID_INPUT', 'filename must be one line of at most 255 characters.');
+    }
+    return base;
+}
+
+/** Rename an image's stored filename without changing any Document. */
+export function renameImage(ctx, { id, filename, space } = {}) {
+    requireAgentScope(ctx, 'write');
+    const normalized = normalizeRenameFilename(filename);
+    const { target } = locateImage(ctx, space, id);
+    const db = writableDb(target, 'rename-image');
+    const imageTarget = imageTargetOf(ctx, target, db);
+    const row = findImage(imageTarget, id, IMAGE_COLUMNS);
+    if (!row) throw imageNotFound();
+    if (!matchesAllowedExtension(row.mime_type, normalized)) throw extensionMismatch();
+
+    const scopeSql = imageTarget.isSpace ? '' : ' AND user_id = ?';
+    const scopeParams = imageTarget.isSpace ? [] : [imageTarget.userId];
+    db.prepare(`UPDATE images SET filename = ? WHERE id = ?${scopeSql}`).run(normalized, row.id, ...scopeParams);
+
+    announce(ctx, target);
+    const updated = findImage(imageTarget, row.id, IMAGE_COLUMNS);
+    const usageCount = getImageUsageCount(db, row.id);
+    return { image: imageShape(updated, target, usageCount) };
+}
+
+const MIME_TO_STORAGE_EXT = new Map([
+    ['image/png', '.png'],
+    ['image/jpeg', '.jpg'],
+    ['image/gif', '.gif'],
+    ['image/webp', '.webp'],
+    ['image/svg+xml', '.svg'],
+]);
+
+function validateReplacementPayload({ filename, mimeType, data, buffer }) {
+    const name = requireFilename(filename);
+    let type;
+    if (mimeType === undefined || mimeType === null || mimeType === '') {
+        type = allowedMimeForFilename(name);
+        if (!type) throw typeNotAllowed();
+    } else {
+        if (typeof mimeType !== 'string') throw new ApiError(400, 'INVALID_INPUT', 'mimeType must be text.');
+        type = mimeType.trim().toLowerCase();
+    }
+    if (!isAllowedMime(type)) throw typeNotAllowed();
+    if (!matchesAllowedExtension(type, name)) throw extensionMismatch();
+
+    const bytes = buffer === undefined ? decodeImageData(data) : buffer;
+    if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new ApiError(400, 'INVALID_INPUT', 'The image is empty.');
+    if (bytes.length > MAX_IMAGE_SIZE_BYTES) throw tooLarge();
+    if (!bytesMatchType(bytes, type)) {
+        throw new ApiError(400, 'IMAGE_CONTENT_MISMATCH', 'The bytes are not an image of the declared type.');
+    }
+    return { name, type, bytes };
+}
+
+function assertReplacementPreconditions(db, target, oldRow, expectedUsageToken, newBytesLength, ctx) {
+    const affected = scanReplacementUsage(db, target, oldRow.id);
+    if (affected.length > REPLACE_BODY_CAP) {
+        throw new ApiError(400, 'IMAGE_REPLACE_TOO_MANY',
+            `This image is referenced by ${affected.length} Documents and templates, over the limit of ${REPLACE_BODY_CAP}.`,
+            { count: affected.length, limit: REPLACE_BODY_CAP });
+    }
+    const unsupported = affected.filter((item) => item.unsupported);
+    if (unsupported.length > 0) {
+        throw new ApiError(400, 'IMAGE_REFERENCE_UNSUPPORTED',
+            'One or more Documents or templates reference this image in a form that cannot be rewritten safely.',
+            { bodies: unsupported.map(({ type, id, title, name }) => ({ type, id, ...(type === 'document' ? { title } : { name }) })) });
+    }
+    const currentToken = computeReplacementToken(target.dbKey, oldRow.id, affected);
+    if (currentToken !== expectedUsageToken) {
+        throw new ApiError(409, 'IMAGE_USAGE_CHANGED',
+            'Documents or templates referencing this image changed since you checked usage.');
+    }
+    for (const item of affected) {
+        if (item.type === 'document') {
+            try {
+                assertNoLiveSession(db, target, item.id);
+            } catch (error) {
+                if (error instanceof ApiError && error.code === 'DOCUMENT_IN_LIVE_SESSION') {
+                    throw new ApiError(409, 'DOCUMENT_IN_LIVE_SESSION', error.message, { documentId: item.id });
+                }
+                throw error;
+            }
+        }
+    }
+    const stats = getImageStats(imageTargetOf(ctx, target, db));
+    if (stats.quotaBytes && stats.totalImageBytes + newBytesLength > stats.quotaBytes) {
+        throw quotaExceeded();
+    }
+    return affected;
+}
+
+/**
+ * Replace an image with new bytes under a new image id, rewriting every safe
+ * Markdown image reference in current Documents (including Trash) and templates
+ * in the image's database inside one transaction. The old image is left alone
+ * to be removed by the daily orphan prune (or by delete_image).
+ */
+export function replaceImage(ctx, { id, space, filename, mimeType, data, buffer, expectedUsageToken } = {}) {
+    requireAgentScope(ctx, 'write');
+    if (typeof expectedUsageToken !== 'string' || !expectedUsageToken.trim()) {
+        throw new ApiError(400, 'INVALID_INPUT',
+            'expected_usage_token is required. Call get_image_usage with for_replacement: true first.');
+    }
+    const token = expectedUsageToken.trim();
+    const { name, type, bytes } = validateReplacementPayload({ filename, mimeType, data, buffer });
+    const { target, row: preflightRow } = locateImage(ctx, space, id);
+
+    // Step 1: preflight checks and acquire writable DB before writing anything to disk.
+    assertReplacementPreconditions(target.db, target, preflightRow, token, bytes.length, ctx);
+    const db = writableDb(target, 'replace-image');
+    const imageTarget = imageTargetOf(ctx, target, db);
+
+    const targetRoot = resolveDatabaseUploadRoot(target.dbKey);
+    fs.mkdirSync(targetRoot, { recursive: true });
+    const relativePath = `${uuidv4()}${MIME_TO_STORAGE_EXT.get(type) || '.bin'}`;
+    const absolutePath = path.join(targetRoot, relativePath);
+    fs.writeFileSync(absolutePath, bytes, { flag: 'wx' });
+
+    const newImageId = uuidv4();
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    const now = new Date().toISOString();
+
+    const changedDocuments = [];
+    const changedTemplates = [];
+
+    // Step 2: one IMMEDIATE write transaction rechecks everything under the write lock.
+    try {
+        db.transaction(() => {
+            const currentOld = findImage(imageTarget, preflightRow.id, IMAGE_COLUMNS);
+            if (!currentOld) throw imageNotFound();
+            const affected = assertReplacementPreconditions(db, target, currentOld, token, bytes.length, ctx);
+
+            db.prepare(`
+                INSERT INTO images (id, user_id, filename, mime_type, path, size_bytes, sha256, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(newImageId, imageTarget.userId, name, type, relativePath, bytes.length, sha256, now);
+
+            for (const item of affected) {
+                const rewritten = rewriteImageReferences(item.content, {
+                    oldImageId: currentOld.id,
+                    newImageId,
+                    spaceId: target.spaceId,
+                });
+                if (rewritten.unsupported) {
+                    throw new ApiError(400, 'IMAGE_REFERENCE_UNSUPPORTED',
+                        'One or more Documents or templates reference this image in a form that cannot be rewritten safely.');
+                }
+                if (rewritten.replacedCount === 0) continue;
+
+                if (item.type === 'document') {
+                    snapshotBefore(db, { id: item.id, title: item.title, content: item.content });
+                    db.prepare('UPDATE notes SET content = ?, updated_at = ? WHERE id = ?')
+                        .run(rewritten.content, now, item.id);
+                    snapshotAfter(db, item.id, item.title, rewritten.content, ctx);
+                    changedDocuments.push({ id: item.id, title: item.title, updatedAt: now });
+                } else {
+                    db.prepare('UPDATE templates SET content = ?, updated_at = ? WHERE id = ?')
+                        .run(rewritten.content, now, item.id);
+                    changedTemplates.push({ id: item.id, name: item.name, updatedAt: now });
+                }
+            }
+        }).immediate();
+    } catch (error) {
+        // Step 3 (rollback): remove the new file; old image, rows and revisions are untouched.
+        try {
+            fs.unlinkSync(absolutePath);
+        } catch (unlinkErr) {
+            if (unlinkErr?.code !== 'ENOENT') {
+                console.error('[images] Failed to clean up replaced image file after rollback:', unlinkErr);
+            }
+        }
+        throw error;
+    }
+
+    // Step 3 (commit): announce once.
+    announce(ctx, target);
+    const newRow = findImage(imageTarget, newImageId, IMAGE_COLUMNS);
+    const usageCount = changedDocuments.length + changedTemplates.length;
+    return {
+        image: imageShape(newRow, target, usageCount),
+        replacedImageId: preflightRow.id,
+        documents: changedDocuments,
+        templates: changedTemplates,
+        pruneAfterDays: IMAGE_PRUNE_MIN_AGE_DAYS,
+    };
 }
 
 /* ------------------------------------------------------------------ *

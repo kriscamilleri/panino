@@ -123,6 +123,8 @@ describe('AI agents add-on: templates, variables and PDF export', () => {
                 titlePattern: 'Bug: {{input:Bug Title}}',
                 defaultFolderId: acme,
                 defaultFolderPath: 'Clients/Acme',
+                defaultPreviewStyle: null,
+                defaultPrintStyle: null,
                 inputs: ['Bug Title', 'Steps'],
                 space: null,
                 spaceName: 'Personal',

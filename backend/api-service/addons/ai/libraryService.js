@@ -9,18 +9,27 @@ import { assignmentId, STYLE_FRONT_MATTER_KEYS, STYLE_KINDS } from '@panino/cont
 import { extractInputLabels, resolveTemplateTitle, resolveTemplateVariables } from '@panino/content-merge/template-variables';
 import { Buffer } from 'node:buffer';
 import { PDFDocument } from 'pdf-lib';
+import { v4 as uuidv4 } from 'uuid';
 import { buildDocumentPdfRequest, databaseGlobals, sanitizeExportHtml, styleLibrary } from '../../documentPdf.js';
+import { parseInternalImageLink } from '../../imageLinks.js';
 import { parseInternalImageSource, PDF_RUNTIME, renderPdf } from '../../pdf.js';
 import { createDocument } from './documentService.js';
-import { buildFolderIndex } from './keyUtils.js';
+import { buildFolderIndex, validateName } from './keyUtils.js';
 import {
+    announce,
     ApiError,
+    assertBodySize,
+    assertExpected,
+    assertFolder,
     locateDocument,
+    optionalText,
     readFolders,
     reachableTargets,
     requireAgentScope,
+    requireName,
     resolveMany,
     resolveOne,
+    writableDb,
 } from './serviceCore.js';
 
 /** Most templates or variables one list returns, per database. */
@@ -58,9 +67,20 @@ function readTemplate(db, id) {
     }
 }
 
-function templateShape(row, target, folderIndex, folderIds, { withContent = false } = {}) {
+function templateDefaultStyles(library, templateId) {
+    const result = { preview: null, print: null };
+    for (const kind of STYLE_KINDS) {
+        const presetId = library.assignments.get(assignmentId('template', templateId, kind));
+        const preset = presetId ? library.presets.find((candidate) => candidate.id === presetId && candidate.kind === kind) : null;
+        if (preset) result[kind] = { id: preset.id, name: preset.name };
+    }
+    return result;
+}
+
+function templateShape(row, target, folderIndex, folderIds, library, { withContent = false } = {}) {
     const folderId = row.default_folder_id || null;
     const folderExists = Boolean(folderId && folderIds.has(folderId));
+    const defaultStyles = templateDefaultStyles(library, row.id);
     return {
         id: row.id,
         name: row.name ?? '',
@@ -68,6 +88,8 @@ function templateShape(row, target, folderIndex, folderIds, { withContent = fals
         defaultFolderId: folderId,
         // Null when the folder is gone: the Document then goes to the top level.
         defaultFolderPath: folderExists ? folderIndex.pathOf(folderId) : null,
+        defaultPreviewStyle: defaultStyles.preview,
+        defaultPrintStyle: defaultStyles.print,
         inputs: extractInputLabels(row.content ?? '', row.title_pattern ?? ''),
         space: target.spaceId,
         updatedAt: row.updated_at,
@@ -97,8 +119,9 @@ export function listTemplates(ctx, { space } = {}) {
         const folders = readFolders(target.db);
         const folderIndex = buildFolderIndex(folders);
         const folderIds = new Set(folders.map((folder) => folder.id));
+        const library = styleLibrary(target.db);
         for (const row of rows.slice(0, LIBRARY_LIST_CAP)) {
-            templates.push({ ...templateShape(row, target, folderIndex, folderIds), spaceName: target.name });
+            templates.push({ ...templateShape(row, target, folderIndex, folderIds, library), spaceName: target.name });
         }
     }
     templates.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
@@ -111,8 +134,232 @@ export function getTemplate(ctx, { id, space } = {}) {
     const { target, row } = locateTemplate(ctx, space, id);
     const folders = readFolders(target.db);
     return {
-        template: templateShape(row, target, buildFolderIndex(folders), new Set(folders.map((folder) => folder.id)), { withContent: true }),
+        template: templateShape(
+            row, target, buildFolderIndex(folders), new Set(folders.map((folder) => folder.id)), styleLibrary(target.db), { withContent: true },
+        ),
     };
+}
+
+function validateTitlePattern(value) {
+    if (value === undefined || value === null || value === '') return '';
+    if (typeof value !== 'string') throw new ApiError(400, 'INVALID_INPUT', 'The title pattern must be text.');
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    const result = validateName(trimmed, 'title pattern');
+    if (!result.ok) throw new ApiError(400, 'INVALID_INPUT', result.error);
+    return result.value;
+}
+
+function normalizeDefaultFolderId(value) {
+    if (value === undefined) return undefined;
+    if (value === null || value === '' || value === 'root') return null;
+    if (typeof value !== 'string') throw new ApiError(400, 'INVALID_INPUT', 'default_folder_id must be text.');
+    return value;
+}
+
+function normalizeStyleIdInput(value, label) {
+    if (value === undefined) return undefined;
+    if (value === null || value === '') return null;
+    if (typeof value !== 'string') throw new ApiError(400, 'INVALID_INPUT', `${label} must be text.`);
+    return value;
+}
+
+function assertTemplateStyle(db, styleId, kind) {
+    if (styleId === undefined || styleId === null) return;
+    let preset;
+    try {
+        preset = db.prepare('SELECT id, kind FROM style_presets WHERE id = ?').get(styleId) || null;
+    } catch {
+        preset = null;
+    }
+    if (!preset) throw new ApiError(404, 'STYLE_NOT_FOUND', 'Style not found.');
+    if (preset.kind !== kind) {
+        const expected = kind === 'print' ? 'print' : 'preview';
+        const actual = preset.kind === 'print' ? 'print' : 'preview';
+        throw new ApiError(400, 'STYLE_KIND_MISMATCH', `That is a ${actual} style, not a ${expected} style.`);
+    }
+}
+
+function upsertTemplateStyleAssignment(db, templateId, kind, presetId, now) {
+    db.prepare(`
+        INSERT INTO style_assignments (id, target_type, target_id, kind, preset_id, updated_at)
+        VALUES (?, 'template', ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET preset_id = excluded.preset_id, updated_at = excluded.updated_at
+    `).run(assignmentId('template', templateId, kind), templateId, kind, presetId, now);
+}
+
+/** Internal image ids referenced in Markdown that do not exist in this database. */
+function findMissingImageIds(db, content, spaceId) {
+    if (!content) return [];
+    const seen = new Set();
+    const missing = [];
+    const pattern = /!\[[^\]]*\]\(\s*<?([^\s)>]+)>?|\bhttps?:\/\/[^\s)>\]]+\/images\/[0-9a-f-]{36}(?:\?[^\s)>\]]*)?|(?:\B\/(?:api\/)?images\/[0-9a-f-]{36}(?:\?[^\s)>\]]*)?)/gi;
+    const targetSpace = spaceId ? spaceId.toLowerCase() : null;
+    let match;
+    while ((match = pattern.exec(content)) !== null) {
+        const candidate = match[1] || match[0];
+        const parsed = parseInternalImageLink(candidate);
+        if (!parsed) continue;
+        if (parsed.spaceId && parsed.spaceId !== targetSpace) continue;
+        if (seen.has(parsed.imageId)) continue;
+        seen.add(parsed.imageId);
+        let exists;
+        try {
+            exists = Boolean(db.prepare('SELECT 1 FROM images WHERE id = ?').get(parsed.imageId));
+        } catch {
+            exists = false;
+        }
+        if (!exists) missing.push(parsed.imageId);
+    }
+    return missing;
+}
+
+/** Create a new template in one database (personal unless `space`). */
+export function createTemplate(ctx, {
+    name,
+    content,
+    titlePattern,
+    defaultFolderId,
+    defaultPreviewStyleId,
+    defaultPrintStyleId,
+    space,
+} = {}) {
+    requireAgentScope(ctx, 'write');
+    const target = resolveOne(ctx, space);
+    const validatedName = requireName(name, 'template name');
+    const body = content === undefined || content === null ? '' : optionalText(content, 'content');
+    assertBodySize(body);
+    const pattern = validateTitlePattern(titlePattern);
+    const folderId = normalizeDefaultFolderId(defaultFolderId) ?? null;
+    const previewStyleId = normalizeStyleIdInput(defaultPreviewStyleId, 'default_preview_style_id');
+    const printStyleId = normalizeStyleIdInput(defaultPrintStyleId, 'default_print_style_id');
+
+    const db = writableDb(target, 'create-template');
+    const id = uuidv4();
+    const now = new Date().toISOString();
+
+    db.transaction(() => {
+        assertFolder(db, folderId);
+        assertTemplateStyle(db, previewStyleId, 'preview');
+        assertTemplateStyle(db, printStyleId, 'print');
+        db.prepare(`
+            INSERT INTO templates (id, name, content, title_pattern, default_folder_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(id, validatedName, body, pattern, folderId, now, now);
+        if (previewStyleId) upsertTemplateStyleAssignment(db, id, 'preview', previewStyleId, now);
+        if (printStyleId) upsertTemplateStyleAssignment(db, id, 'print', printStyleId, now);
+    })();
+
+    announce(ctx, target);
+    const row = readTemplate(db, id);
+    const folders = readFolders(db);
+    return {
+        template: templateShape(row, target, buildFolderIndex(folders), new Set(folders.map((folder) => folder.id)), styleLibrary(db)),
+        missingImages: findMissingImageIds(db, body, target.spaceId),
+    };
+}
+
+/** Update an existing template's fields and/or default style assignments. */
+export function updateTemplate(ctx, {
+    id,
+    name,
+    content,
+    titlePattern,
+    defaultFolderId,
+    defaultPreviewStyleId,
+    defaultPrintStyleId,
+    expectedUpdatedAt,
+    space,
+} = {}) {
+    requireAgentScope(ctx, 'write');
+    const hasField = [name, content, titlePattern, defaultFolderId, defaultPreviewStyleId, defaultPrintStyleId]
+        .some((value) => value !== undefined);
+    if (!hasField) {
+        throw new ApiError(400, 'INVALID_INPUT', 'Give at least one field to update.');
+    }
+
+    const validatedName = name !== undefined ? requireName(name, 'template name') : undefined;
+    let validatedContent;
+    if (content !== undefined) {
+        if (typeof content !== 'string') throw new ApiError(400, 'INVALID_INPUT', 'content must be text.');
+        assertBodySize(content);
+        validatedContent = content;
+    }
+    const validatedPattern = titlePattern !== undefined ? validateTitlePattern(titlePattern) : undefined;
+    const folderId = normalizeDefaultFolderId(defaultFolderId);
+    const previewStyleId = normalizeStyleIdInput(defaultPreviewStyleId, 'default_preview_style_id');
+    const printStyleId = normalizeStyleIdInput(defaultPrintStyleId, 'default_print_style_id');
+
+    const { target } = locateTemplate(ctx, space, id);
+    const db = writableDb(target, 'update-template');
+    const now = new Date().toISOString();
+
+    let updated;
+    db.transaction(() => {
+        const current = readTemplate(db, id);
+        if (!current) throw templateNotFound();
+        assertExpected(current, expectedUpdatedAt, 'template');
+        if (folderId !== undefined) assertFolder(db, folderId);
+        if (previewStyleId !== undefined) assertTemplateStyle(db, previewStyleId, 'preview');
+        if (printStyleId !== undefined) assertTemplateStyle(db, printStyleId, 'print');
+
+        const changes = { updated_at: now };
+        if (validatedName !== undefined) changes.name = validatedName;
+        if (validatedContent !== undefined) changes.content = validatedContent;
+        if (validatedPattern !== undefined) changes.title_pattern = validatedPattern;
+        if (folderId !== undefined) changes.default_folder_id = folderId;
+
+        const columns = Object.keys(changes);
+        const allowed = new Set(['name', 'content', 'title_pattern', 'default_folder_id', 'updated_at']);
+        for (const column of columns) if (!allowed.has(column)) throw new Error(`unexpected column ${column}`);
+        const assignments = columns.map((column) => `${column} = ?`).join(', ');
+        db.prepare(`UPDATE templates SET ${assignments} WHERE id = ?`)
+            .run(...columns.map((column) => changes[column]), id);
+
+        if (previewStyleId !== undefined) upsertTemplateStyleAssignment(db, id, 'preview', previewStyleId, now);
+        if (printStyleId !== undefined) upsertTemplateStyleAssignment(db, id, 'print', printStyleId, now);
+        updated = readTemplate(db, id);
+    })();
+
+    announce(ctx, target);
+    const folders = readFolders(db);
+    return {
+        template: templateShape(updated, target, buildFolderIndex(folders), new Set(folders.map((folder) => folder.id)), styleLibrary(db)),
+        missingImages: findMissingImageIds(db, updated.content ?? '', target.spaceId),
+    };
+}
+
+/** Permanently delete a template and its style_assignments, returning a recovery payload. */
+export function deleteTemplate(ctx, { id, expectedUpdatedAt, space } = {}) {
+    requireAgentScope(ctx, 'write');
+    const { target } = locateTemplate(ctx, space, id);
+    const db = writableDb(target, 'delete-template');
+
+    let deleted;
+    db.transaction(() => {
+        const current = readTemplate(db, id);
+        if (!current) throw templateNotFound();
+        assertExpected(current, expectedUpdatedAt, 'template');
+
+        // Read recovery payload before removing style_assignments.
+        const defaultStyles = templateDefaultStyles(styleLibrary(db), id);
+        deleted = {
+            id: current.id,
+            space: target.spaceId || 'personal',
+            name: current.name ?? '',
+            content: current.content ?? '',
+            ...(current.title_pattern ? { titlePattern: current.title_pattern } : {}),
+            ...(current.default_folder_id ? { defaultFolderId: current.default_folder_id } : {}),
+            ...(defaultStyles.preview ? { defaultPreviewStyleId: defaultStyles.preview.id } : {}),
+            ...(defaultStyles.print ? { defaultPrintStyleId: defaultStyles.print.id } : {}),
+        };
+
+        db.prepare("DELETE FROM style_assignments WHERE target_type = 'template' AND target_id = ?").run(id);
+        db.prepare('DELETE FROM templates WHERE id = ?').run(id);
+    })();
+
+    announce(ctx, target);
+    return { deleted };
 }
 
 /** `inputs` as an object of label → text, from an object (REST) or JSON text (MCP). */

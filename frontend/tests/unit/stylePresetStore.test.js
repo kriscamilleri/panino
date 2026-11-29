@@ -29,6 +29,8 @@ function createFakeDb() {
     } else if (sql.trim().startsWith("INSERT INTO style_assignments")) {
       const [id, targetType, targetId, kind, presetId] = params;
       assignments.set(id, { id, target_type: targetType, target_id: targetId, kind, preset_id: presetId });
+    } else if (sql.trim().startsWith("UPDATE templates SET updated_at")) {
+      // template timestamp advanced alongside style_assignments update/delete
     } else {
       throw new Error(`Unexpected statement: ${sql}`);
     }

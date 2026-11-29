@@ -148,7 +148,7 @@ describe('AI agents add-on: search query language', () => {
         expect(ids(res)).toEqual(['s1', 'p1']);
         expect(res.body.notices).toEqual([
             expect.stringMatching(/^prop:status: "status" has no operator/),
-            'is:archived is not known; use is:checklist',
+            'is:archived is not known; use is:checklist or is:untagged',
         ]);
         expect((await q(`tag:${'x'.repeat(51)}`)).status).toBe(400);
         const bad = await q('-budget');
@@ -198,8 +198,8 @@ describe('AI agents add-on: search query language', () => {
         const res = await mcp('search_documents', { query: 'budget in:"Acme Team/Contracts" is:nothing' });
         const { text } = res.body.result.content[0];
         expect(text).toMatch(/^1\. Budget review/);
-        expect(text).toContain('Note: is:nothing is not known; use is:checklist');
-        expect(res.body.result.structuredContent.notices).toEqual(['is:nothing is not known; use is:checklist']);
+        expect(text).toContain('Note: is:nothing is not known; use is:checklist or is:untagged');
+        expect(res.body.result.structuredContent.notices).toEqual(['is:nothing is not known; use is:checklist or is:untagged']);
         const none = await mcp('search_documents', { query: 'prop:status=gone' });
         expect(none.body.result.content[0].text).toBe('No Documents match prop:status=gone.');
     });

@@ -16,38 +16,41 @@
  * `tagPaletteVerify.js`.
  */
 
-export const NEUTRAL_TAG_COLOR = 'neutral';
+import {
+    isTagColor,
+    NEUTRAL_TAG_COLOR,
+    TAG_PALETTE_META,
+    tagColorKey,
+} from '@panino/content-merge/tag-palette';
+
+export { isTagColor, NEUTRAL_TAG_COLOR, tagColorKey };
 
 /**
  * @typedef {{ key: string, label: string, hex: string, fill: string, ink: string, darkFill: string, darkInk: string }} TagPaletteEntry
  * `hex` is `ink`, kept for callers that need one colour (a dot, a swatch border).
  */
 
-const ENTRIES = [
-    { key: 'neutral', label: 'Neutral', fill: '#ebe9e7', ink: '#7a736d', darkFill: '#363431', darkInk: '#cbc6c1' },
-    { key: 'rose', label: 'Rose', fill: '#ffdbe6', ink: '#be5b7a', darkFill: '#4d2933', darkInk: '#ffafc5' },
-    { key: 'coral', label: 'Coral', fill: '#ffddd2', ink: '#c15f4b', darkFill: '#4e2a23', darkInk: '#ffb3a1' },
-    { key: 'apricot', label: 'Apricot', fill: '#ffe2c4', ink: '#b56c15', darkFill: '#492f15', darkInk: '#f9bc85' },
-    { key: 'butter', label: 'Butter', fill: '#f4eac1', ink: '#967f00', darkFill: '#3d3510', darkInk: '#ddcb7d' },
-    { key: 'pistachio', label: 'Pistachio', fill: '#e1f1c9', ink: '#6f8d2a', darkFill: '#2f3a19', darkInk: '#bcd68e' },
-    { key: 'mint', label: 'Mint', fill: '#ccf5dc', ink: '#219761', darkFill: '#193e2a', darkInk: '#91dfb2' },
-    { key: 'seafoam', label: 'Seafoam', fill: '#bff6f5', ink: '#009798', darkFill: '#033e3e', darkInk: '#73dfdf' },
-];
+const COLORS_BY_KEY = {
+    neutral: { fill: '#ebe9e7', ink: '#7a736d', darkFill: '#363431', darkInk: '#cbc6c1' },
+    rose: { fill: '#ffdbe6', ink: '#be5b7a', darkFill: '#4d2933', darkInk: '#ffafc5' },
+    coral: { fill: '#ffddd2', ink: '#c15f4b', darkFill: '#4e2a23', darkInk: '#ffb3a1' },
+    apricot: { fill: '#ffe2c4', ink: '#b56c15', darkFill: '#492f15', darkInk: '#f9bc85' },
+    butter: { fill: '#f4eac1', ink: '#967f00', darkFill: '#3d3510', darkInk: '#ddcb7d' },
+    pistachio: { fill: '#e1f1c9', ink: '#6f8d2a', darkFill: '#2f3a19', darkInk: '#bcd68e' },
+    mint: { fill: '#ccf5dc', ink: '#219761', darkFill: '#193e2a', darkInk: '#91dfb2' },
+    seafoam: { fill: '#bff6f5', ink: '#009798', darkFill: '#033e3e', darkInk: '#73dfdf' },
+};
+
+const ENTRIES = TAG_PALETTE_META.map((meta) => {
+    const colors = COLORS_BY_KEY[meta.key];
+    if (!colors) throw new Error(`Missing tag palette colours for key "${meta.key}"`);
+    return { ...meta, ...colors };
+});
 
 /** @type {ReadonlyArray<TagPaletteEntry>} */
 export const TAG_PALETTE = Object.freeze(ENTRIES.map((entry) => Object.freeze({ ...entry, hex: entry.ink })));
 
 const BY_KEY = new Map(TAG_PALETTE.map((entry) => [entry.key, entry]));
-
-/**
- * The palette key a stored colour stands for: itself when it is a key, else
- * `neutral` (empty, unknown, or anything another client wrote).
- * @param {unknown} color
- * @returns {string}
- */
-export function tagColorKey(color) {
-    return typeof color === 'string' && BY_KEY.has(color) ? color : NEUTRAL_TAG_COLOR;
-}
 
 /**
  * The palette entry to draw a stored colour with (neutral for anything unknown).
@@ -81,14 +84,4 @@ export function tagColorStyle(color) {
         '--tag-fill-dark': entry.darkFill,
         '--tag-ink-dark': entry.darkInk,
     };
-}
-
-/**
- * Whether a value may be written as a tag colour: a palette key, or empty for
- * neutral.
- * @param {unknown} color
- * @returns {boolean}
- */
-export function isTagColor(color) {
-    return color === '' || (typeof color === 'string' && BY_KEY.has(color));
 }
