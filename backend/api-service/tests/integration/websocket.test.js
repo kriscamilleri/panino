@@ -289,6 +289,14 @@ describe('Sync Poke Notification', () => {
             expect(closeCode).toBe(1008);
             expect(closeReason.toString()).toContain('Session revoked');
             expect(wsA.readyState).toBe(WebSocket.OPEN);
+
+            // Reconnecting with Device B's still-unexpired access JWT must also be refused at handshake
+            const wsBReconnect = new WebSocket(
+                `ws://localhost:${WS_PORT + 1}?token=${deviceB.body.token}&siteId=${generateSiteId('d')}`,
+            );
+            const [reconnectCode, reconnectReason] = await waitForEvent(wsBReconnect, 'close');
+            expect(reconnectCode).toBe(1008);
+            expect(reconnectReason.toString()).toContain('Session revoked');
         } finally {
             await Promise.all([closeWebSocket(wsA), closeWebSocket(wsB)]);
         }

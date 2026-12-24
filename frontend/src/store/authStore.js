@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import { ref, computed, watch } from 'vue';
 import { useSyncStore } from './syncStore';
 import { useDocStore } from './docStore';
+import { clearRecentSearches } from '../utils/searchQuery';
 
 // The single, unified API URL
 const isProd = import.meta.env.PROD;
@@ -17,6 +18,31 @@ const REFRESH_LOCK_NAME = 'panino-auth-refresh';
 const REFRESH_LEAD_MS = 5 * 60 * 1000;
 const MAX_TIMER_DELAY_MS = 24 * 60 * 60 * 1000;
 const TRANSIENT_RETRY_DELAY_MS = 60 * 1000;
+
+let activeLifecycleHandlers = null;
+let windowListenersInstalled = false;
+
+function registerLifecycleHandlers(handlers) {
+    activeLifecycleHandlers?.dispose?.();
+    activeLifecycleHandlers = handlers;
+
+    if (windowListenersInstalled || typeof window === 'undefined') return;
+    windowListenersInstalled = true;
+
+    window.addEventListener('storage', (event) => {
+        activeLifecycleHandlers?.onStorage?.(event);
+    });
+    if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                activeLifecycleHandlers?.onWake?.();
+            }
+        });
+    }
+    window.addEventListener('online', () => {
+        activeLifecycleHandlers?.onWake?.();
+    });
+}
 
 /**
  * Decode the payload section of a JWT using base64url + UTF-8 decoding.
@@ -69,6 +95,21 @@ async function withCrossTabLock(fn) {
     return fn();
 }
 
+async function purgeRuntimeApiCaches() {
+    const cacheStorage = globalThis.caches;
+    if (!cacheStorage || typeof cacheStorage.keys !== 'function') return;
+    try {
+        const names = await cacheStorage.keys();
+        await Promise.all(
+            names
+                .filter((name) => name.startsWith('panino-runtime-'))
+                .map((name) => cacheStorage.delete(name)),
+        );
+    } catch {
+        // Best-effort cleanup; Cache Storage may be unavailable in non-secure test contexts.
+    }
+}
+
 export const useAuthStore = defineStore('authStore', () => {
     const token = ref(localStorage.getItem(TOKEN_STORAGE_KEY));
     const refreshTokenValue = ref(localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY));
@@ -78,7 +119,6 @@ export const useAuthStore = defineStore('authStore', () => {
 
     let refreshTimer = null;
     let inFlightRefresh = null;
-    let listenersBound = false;
 
     function clearRefreshTimer() {
         if (refreshTimer) {
@@ -129,7 +169,7 @@ export const useAuthStore = defineStore('authStore', () => {
         refreshTimer = setTimeout(async () => {
             refreshTimer = null;
             if (!isBrowserOnline()) return;
-            const result = await refreshSession({ force: true });
+            const result = await runBackgroundRefresh({ force: true });
             if (!result.ok && !result.expired && isAuthenticated.value) {
                 // Transient outage (network / 503): back off instead of tight-looping.
                 scheduleTokenRefresh(TRANSIENT_RETRY_DELAY_MS);
@@ -171,10 +211,12 @@ export const useAuthStore = defineStore('authStore', () => {
     });
 
     function bindLifecycleListeners() {
-        if (listenersBound || typeof window === 'undefined') return;
-        listenersBound = true;
+        const onStorage = (event) => {
+            if (event.key !== TOKEN_STORAGE_KEY && event.key !== REFRESH_TOKEN_STORAGE_KEY) {
+                return;
+            }
+            const hadSession = Boolean(token.value || refreshTokenValue.value || user.value);
 
-        window.addEventListener('storage', (event) => {
             if (event.key === TOKEN_STORAGE_KEY) {
                 const nextToken = event.newValue;
                 if (nextToken !== token.value) {
@@ -185,13 +227,31 @@ export const useAuthStore = defineStore('authStore', () => {
                 if (nextRefresh !== refreshTokenValue.value) {
                     refreshTokenValue.value = nextRefresh;
                 }
-                if (!nextRefresh && !localStorage.getItem(TOKEN_STORAGE_KEY)) {
-                    token.value = null;
-                    user.value = null;
-                    useSyncStore().disconnectWebSocket();
+            }
+
+            if (!localStorage.getItem(TOKEN_STORAGE_KEY) && !localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY)) {
+                refreshTokenValue.value = null;
+                token.value = null;
+                user.value = null;
+                if (hadSession) {
+                    const syncStore = useSyncStore();
+                    syncStore.disconnectWebSocket();
+                    void (async () => {
+                        await useDocStore().resetStore();
+                        if (syncStore.isInitialized) {
+                            await syncStore.resetDatabase();
+                        }
+                        if (
+                            typeof window !== 'undefined'
+                            && window.location?.hash
+                            && !window.location.hash.startsWith('#/login')
+                        ) {
+                            window.location.hash = '#/login';
+                        }
+                    })();
                 }
             }
-        });
+        };
 
         const refreshIfNeeded = () => {
             if (!isAuthenticated.value || !isBrowserOnline()) return;
@@ -199,20 +259,14 @@ export const useAuthStore = defineStore('authStore', () => {
                 || isJwtExpiring(token.value, REFRESH_LEAD_MS)
                 || (Boolean(token.value) && !refreshTokenValue.value && getTokenExpiryMs(token.value) !== null);
             if (needsRefresh) {
-                void refreshSession();
+                void runBackgroundRefresh();
             }
         };
 
-        if (typeof document !== 'undefined') {
-            document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'visible') {
-                    refreshIfNeeded();
-                }
-            });
-        }
-
-        window.addEventListener('online', () => {
-            refreshIfNeeded();
+        registerLifecycleHandlers({
+            onStorage,
+            onWake: refreshIfNeeded,
+            dispose: clearRefreshTimer,
         });
     }
 
@@ -290,6 +344,9 @@ export const useAuthStore = defineStore('authStore', () => {
             await syncStore.resetDatabase();
         }
 
+        clearRecentSearches(localStorage);
+        await purgeRuntimeApiCaches();
+
         refreshTokenValue.value = null;
         token.value = null;
         user.value = null;
@@ -322,10 +379,18 @@ export const useAuthStore = defineStore('authStore', () => {
             // Silently upgrade legacy 7-day JWTs or refresh expiring tokens when online.
             const needsUpgrade = Boolean(token.value) && !refreshTokenValue.value && getTokenExpiryMs(token.value) !== null;
             if ((needsUpgrade || isJwtExpiring(token.value, REFRESH_LEAD_MS) || !token.value) && isBrowserOnline()) {
-                void refreshSession();
+                void runBackgroundRefresh();
             }
             useSyncStore().connectWebSocket();
         }
+    }
+
+    async function runBackgroundRefresh(options) {
+        const result = await refreshSession(options);
+        if (result.expired) {
+            await useSyncStore().handleSessionExpired();
+        }
+        return result;
     }
 
     /**

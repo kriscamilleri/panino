@@ -203,7 +203,7 @@ All responses that mint tokens set `Cache-Control: no-store` and `Pragma: no-cac
 
 ### 5.4 WebSocket Handling (`backend/api-service/websocket.js`)
 
-- Handshake continues verifying the access JWT from `?token=<jwt>&siteId=<hex>`.
+- Handshake continues verifying the access JWT from `?token=<jwt>&siteId=<hex>` and, when `payload.sid` is present, checks that the backing `sessions` row in `_users.db` is unrevoked and unexpired (closing with `1008`, `"Session revoked"` otherwise).
 - Stores `sessionId: payload.sid || null` on `clientState`.
 - Export a helper `disconnectRevokedSessions(clients, userId, { exceptSessionId = null, sessionId = null } = {})` that closes matching sockets with `ws.close(1008, 'Session revoked')`.
 - Open sockets are **not** disconnected merely because the 1-hour access JWT passes its `exp` — they stay open until natural reconnect (e.g. Nginx's 24-hour `proxy_read_timeout` or network change), at which point the client sends a fresh access JWT.
@@ -312,6 +312,7 @@ Migrate authenticated callers to `authFetch`:
 - `frontend/src/pages/LoadingPage.vue`: call `authStore.ensureFreshToken()` after local DB init and before initial `sync()`.
 - `frontend/src/store/syncStore.js`: refresh before WS connect, handle `"Session revoked"` on 1008, use `authFetch` for `/sync` and `/spaces`.
 - Migrate remaining API stores/components (`spacesStore`, `spaceTransferStore`, `addonsStore`, `revisionStore`, `imageManagerStore`, `importExportStore`, `pdfExport`, `Editor.vue`, add-on stores) to `authStore.authFetch`.
+- `frontend/src/service-worker.js`: strip `?token=` from `/api/images/*` runtime cache keys so hourly access-JWT refreshes neither duplicate cached image binaries nor miss offline image lookups; `authStore.logout()` purges `panino-runtime-*` caches and clears `panino-recent-searches`.
 
 ### Phase 3 — Tests, Docs & Verification
 - **Backend unit tests**:

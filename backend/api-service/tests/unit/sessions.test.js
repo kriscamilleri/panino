@@ -15,6 +15,7 @@ import {
     computeSessionExpiresAt,
     createSession,
     refreshSession,
+    isSessionActive,
     revokeSessionByToken,
     revokeSessionById,
     revokeUserSessions,
@@ -128,6 +129,30 @@ describe('sessions database operations', () => {
         expect(refreshSession(second.refreshToken, { now: new Date(t0.getTime() + 4000) })).not.toBeNull();
         expect(refreshSession(third.refreshToken, { now: new Date(t0.getTime() + 4000) })).not.toBeNull();
         expect(refreshSession(fourth.refreshToken, { now: new Date(t0.getTime() + 4000) })).not.toBeNull();
+
+        // Even when multiple sessions share the exact same millisecond timestamp,
+        // the newly created session is never skipped or evicted.
+        const sameTick = new Date(t0.getTime() + 10_000);
+        const sameTickA = createSession(user, { now: sameTick, maxActiveSessions: 2 });
+        const sameTickB = createSession(user, { now: sameTick, maxActiveSessions: 2 });
+        const sameTickC = createSession(user, { now: sameTick, maxActiveSessions: 2 });
+        expect(isSessionActive(sameTickC.sessionId, testUser.userId, { now: sameTick })).toBe(true);
+        const stillActiveCount = [sameTickA, sameTickB, sameTickC]
+            .filter((s) => isSessionActive(s.sessionId, testUser.userId, { now: sameTick })).length;
+        expect(stillActiveCount).toBe(2);
+    });
+
+    it('checks session activity accurately across user, revocation, and expiry', () => {
+        const user = { id: testUser.userId, name: 'Test User', email: testUser.email };
+        const t0 = new Date('2026-01-01T00:00:00.000Z');
+        const created = createSession(user, { now: t0 });
+
+        expect(isSessionActive(created.sessionId, testUser.userId, { now: t0 })).toBe(true);
+        expect(isSessionActive(created.sessionId, 'another-user-id', { now: t0 })).toBe(false);
+        expect(isSessionActive(created.sessionId, testUser.userId, { now: new Date('2027-01-01T00:00:00.000Z') })).toBe(false);
+
+        revokeSessionById(created.sessionId, testUser.userId, { now: t0 });
+        expect(isSessionActive(created.sessionId, testUser.userId, { now: t0 })).toBe(false);
     });
 
     it('revokes sessions by ID, revokes all except current, and prunes old rows', () => {

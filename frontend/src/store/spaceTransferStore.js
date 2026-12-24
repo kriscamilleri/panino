@@ -25,19 +25,30 @@ export const useSpaceTransferStore = defineStore("spaceTransferStore", () => {
   ));
 
   async function request(path, options = {}, allowRetry = true) {
-    if (allowRetry && typeof authStore.ensureFreshToken === "function") {
-      await authStore.ensureFreshToken();
-    }
-    const response = await fetch(`${API_URL}${path}`, {
+    const requestInit = {
       ...options,
       headers: {
         ...(options.body ? { "Content-Type": "application/json" } : {}),
-        Authorization: `Bearer ${authStore.token || ""}`,
         ...(options.headers || {}),
       },
-    });
-    if (response.status === 401 && allowRetry && await authStore.refreshToken()) {
-      return request(path, options, false);
+    };
+    let response;
+    if (typeof authStore.authFetch === "function") {
+      response = await authStore.authFetch(`${API_URL}${path}`, requestInit, { allowRetry });
+    } else {
+      if (allowRetry && typeof authStore.ensureFreshToken === "function") {
+        await authStore.ensureFreshToken();
+      }
+      response = await fetch(`${API_URL}${path}`, {
+        ...requestInit,
+        headers: {
+          Authorization: `Bearer ${authStore.token || ""}`,
+          ...requestInit.headers,
+        },
+      });
+      if (response.status === 401 && allowRetry && await authStore.refreshToken()) {
+        return request(path, options, false);
+      }
     }
     if (response.status === 204) return {};
     const data = await response.json().catch(() => ({}));

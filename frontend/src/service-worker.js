@@ -76,6 +76,15 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+function normalizeApiCacheRequest(request, url) {
+  if (url.pathname.startsWith("/api/images/") && url.searchParams.has("token")) {
+    const normalized = new URL(url.href);
+    normalized.searchParams.delete("token");
+    return new Request(normalized.toString(), { method: "GET" });
+  }
+  return request;
+}
+
 // Fetch event - implement caching strategy
 self.addEventListener("fetch", (event) => {
   const { request } = event;
@@ -88,6 +97,7 @@ self.addEventListener("fetch", (event) => {
 
   // API requests - Network First (with cache fallback for offline)
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/ws/")) {
+    const cacheRequest = request.method === "GET" ? normalizeApiCacheRequest(request, url) : request;
     event.respondWith(
       fetch(request)
         .then((response) => {
@@ -95,7 +105,7 @@ self.addEventListener("fetch", (event) => {
           if (response.status === 200 && request.method === "GET") {
             const responseClone = response.clone();
             caches.open(RUNTIME_CACHE).then((cache) => {
-              cache.put(request, responseClone);
+              cache.put(cacheRequest, responseClone);
             });
           }
           return response;
@@ -103,7 +113,7 @@ self.addEventListener("fetch", (event) => {
         .catch(() => {
           // Offline — only try cache match for GET
           if (request.method === "GET") {
-            return caches.match(request).then((cachedResponse) => {
+            return caches.match(cacheRequest).then((cachedResponse) => {
               if (cachedResponse) {
                 return cachedResponse;
               }

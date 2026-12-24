@@ -312,6 +312,13 @@ describe('authStore persistent sessions', () => {
         const refreshToken = `pns_${'i'.repeat(43)}`;
         localStorage.setItem('jwt_token', jwtToken);
         localStorage.setItem('refresh_token', refreshToken);
+        localStorage.setItem('panino-recent-searches', JSON.stringify(['secret query']));
+
+        const deleteCacheSpy = vi.fn().mockResolvedValue(true);
+        vi.stubGlobal('caches', {
+            keys: vi.fn().mockResolvedValue(['panino-runtime-v1', 'panino-v1']),
+            delete: deleteCacheSpy,
+        });
 
         const fetchSpy = vi.fn((url) => {
             if (url.endsWith('/logout-all')) return Promise.resolve(jsonResponse({ revokedCount: 2 }));
@@ -331,8 +338,70 @@ describe('authStore persistent sessions', () => {
         expect(auth.isAuthenticated).toBe(false);
         expect(localStorage.getItem('jwt_token')).toBeNull();
         expect(localStorage.getItem('refresh_token')).toBeNull();
+        expect(localStorage.getItem('panino-recent-searches')).toBeNull();
+        expect(deleteCacheSpy).toHaveBeenCalledTimes(1);
+        expect(deleteCacheSpy).toHaveBeenCalledWith('panino-runtime-v1');
         expect(syncMock.disconnectWebSocket).toHaveBeenCalled();
         expect(docMock.resetStore).toHaveBeenCalled();
         expect(syncMock.resetDatabase).toHaveBeenCalled();
+    });
+
+    it('notifies syncStore.handleSessionExpired when a proactive background refresh gets 401', async () => {
+        vi.useFakeTimers();
+        const soonExpiringJwt = makeJwt({
+            user_id: 'u-bg',
+            sid: 'sid-bg',
+            exp: Math.floor(Date.now() / 1000) + 6 * 60, // refreshes in ~1 minute
+        });
+        localStorage.setItem('jwt_token', soonExpiringJwt);
+        localStorage.setItem('refresh_token', `pns_${'j'.repeat(43)}`);
+
+        vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(jsonResponse({ error: 'Session expired' }, 401))));
+
+        useAuthStore();
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+
+        expect(syncMock.handleSessionExpired).toHaveBeenCalledTimes(1);
+        expect(localStorage.getItem('refresh_token')).toBeNull();
+    });
+
+    it('tears down local state on cross-tab storage sign-out even when refresh_token is removed before jwt_token', async () => {
+        const jwtToken = makeJwt({
+            user_id: 'u-tab',
+            sid: 'sid-tab',
+            exp: Math.floor(Date.now() / 1000) + 3600,
+        });
+        const refreshToken = `pns_${'k'.repeat(43)}`;
+        localStorage.setItem('jwt_token', jwtToken);
+        localStorage.setItem('refresh_token', refreshToken);
+
+        const auth = useAuthStore();
+        expect(auth.isAuthenticated).toBe(true);
+        vi.clearAllMocks();
+
+        // Tab A clears refresh_token first while jwt_token is briefly still in localStorage
+        localStorage.removeItem('refresh_token');
+        window.dispatchEvent(new StorageEvent('storage', {
+            key: 'refresh_token',
+            oldValue: refreshToken,
+            newValue: null,
+        }));
+
+        // Tab A then clears jwt_token
+        localStorage.removeItem('jwt_token');
+        window.dispatchEvent(new StorageEvent('storage', {
+            key: 'jwt_token',
+            oldValue: jwtToken,
+            newValue: null,
+        }));
+
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(auth.isAuthenticated).toBe(false);
+        expect(auth.user).toBeNull();
+        expect(syncMock.disconnectWebSocket).toHaveBeenCalledTimes(1);
+        expect(docMock.resetStore).toHaveBeenCalledTimes(1);
+        expect(syncMock.resetDatabase).toHaveBeenCalledTimes(1);
     });
 });

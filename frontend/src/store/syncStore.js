@@ -1546,6 +1546,17 @@ export const useSyncStore = defineStore("syncStore", () => {
       };
       if (target.kind === "space") body.space = target.id;
 
+      if (allowAuthRetry && typeof auth.ensureFreshToken === "function") {
+        const ensured = await auth.ensureFreshToken({ leewayMs: 60 * 1000 });
+        if (ensured.expired) {
+          await handleSessionExpired();
+          const error = new Error("Session expired");
+          error.status = 401;
+          error.code = "SESSION_EXPIRED";
+          throw error;
+        }
+      }
+
       const response = await fetch(`${API_URL}/sync`, {
         method: "POST",
         headers: {
@@ -1744,6 +1755,10 @@ export const useSyncStore = defineStore("syncStore", () => {
     const refused = event?.code === 1008 ? String(event.reason || "") : "";
 
     if (/session revoked/i.test(refused)) {
+      const auth = useAuthStore();
+      if ("refreshTokenValue" in auth) {
+        auth.refreshTokenValue = null;
+      }
       await handleSessionExpired();
       return;
     }

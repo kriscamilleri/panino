@@ -422,4 +422,32 @@ describe('Persistent session endpoints (/refresh, /logout, /logout-all)', () => 
             .send({ refreshToken: deviceB.body.refreshToken })
             .expect(401);
     });
+
+    it('enforces per-IP rate limiting on POST /refresh and ignores spoofed X-Forwarded-For headers', async () => {
+        for (let i = 0; i < 60; i += 1) {
+            await request(app)
+                .post('/refresh')
+                .set('X-Real-IP', '198.51.100.10')
+                .set('X-Forwarded-For', `203.0.113.${i}`)
+                .send({ refreshToken: `pns_${'z'.repeat(43)}` })
+                .expect(401);
+        }
+
+        const limited = await request(app)
+            .post('/refresh')
+            .set('X-Real-IP', '198.51.100.10')
+            .set('X-Forwarded-For', '203.0.113.250')
+            .send({ refreshToken: `pns_${'z'.repeat(43)}` })
+            .expect(429);
+
+        expect(limited.body.code).toBe('RATE_LIMITED');
+        expect(Number(limited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+
+        // A different upstream client IP (X-Real-IP from Nginx) is not throttled by the first IP
+        await request(app)
+            .post('/refresh')
+            .set('X-Real-IP', '198.51.100.11')
+            .send({ refreshToken: `pns_${'z'.repeat(43)}` })
+            .expect(401);
+    });
 });

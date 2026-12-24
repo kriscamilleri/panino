@@ -16,7 +16,8 @@ two tokens:
    the server only as a SHA-256 hex digest (`sessions.token_hash`). Active devices stay signed in
    indefinitely as `POST /refresh` slides `expires_at` forward and mints a fresh access JWT.
 
-Revocation is immediate for refresh tokens and active WebSockets:
+Revocation is immediate for refresh tokens and WebSockets (both open connections and new
+WebSocket handshakes carrying a revoked `sid`):
 - `POST /logout` revokes the current session and closes its WebSockets (`1008`, `"Session revoked"`).
 - `POST /logout-all` revokes all active sessions for the user (or all *other* devices when
   `keepCurrent: true`, used by Account Settings).

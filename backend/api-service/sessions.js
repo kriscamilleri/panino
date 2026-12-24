@@ -126,24 +126,24 @@ export function createSession(
             VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
         `).run(sessionId, user.id, tokenHash, nowIso, nowIso, expiresAt, normalizedUa);
 
-        const active = db.prepare(`
+        const others = db.prepare(`
             SELECT id
               FROM sessions
              WHERE user_id = ?
+               AND id != ?
                AND revoked_at IS NULL
                AND expires_at > ?
              ORDER BY last_used_at ASC, created_at ASC, id ASC
-        `).all(user.id, nowIso);
+        `).all(user.id, sessionId, nowIso);
 
-        const overflow = active.length - maxActiveSessions;
+        const keepOthers = Math.max(0, maxActiveSessions - 1);
+        const overflow = others.length - keepOthers;
         if (overflow > 0) {
             const revokeStmt = db.prepare(
                 'UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
             );
             for (let i = 0; i < overflow; i += 1) {
-                if (active[i].id !== sessionId) {
-                    revokeStmt.run(nowIso, active[i].id);
-                }
+                revokeStmt.run(nowIso, others[i].id);
             }
         }
     });
@@ -235,6 +235,21 @@ export function refreshSession(
     };
 }
 
+/** Check whether a session ID is currently active (unrevoked and unexpired) for `userId`. */
+export function isSessionActive(sessionId, userId, { now = new Date() } = {}) {
+    if (!sessionId || !userId) return false;
+    const db = getAuthDb();
+    const row = db.prepare(`
+        SELECT 1
+          FROM sessions
+         WHERE id = ?
+           AND user_id = ?
+           AND revoked_at IS NULL
+           AND expires_at > ?
+    `).get(sessionId, userId, now.toISOString());
+    return Boolean(row);
+}
+
 /** Revoke a single session by raw refresh token. Returns `{ sessionId, userId }` or `null`. */
 export function revokeSessionByToken(refreshToken, { now = new Date() } = {}) {
     if (!looksLikeSessionToken(refreshToken)) return null;
@@ -307,15 +322,21 @@ export function pruneExpiredSessions({ now = new Date(), retentionDays = PRUNE_R
     return result.changes;
 }
 
-/** Daily background sweep to prune old expired/revoked sessions from `_users.db`. */
+const INITIAL_PRUNE_DELAY_MS = 60 * 1000;
+
+/** Daily background sweep (plus delayed startup pass) to prune old expired/revoked sessions from `_users.db`. */
 export function startSessionMaintenanceJob() {
-    const interval = setInterval(() => {
+    const runPrune = () => {
         try {
             pruneExpiredSessions();
         } catch (error) {
             console.error('[sessions] Failed to prune expired sessions:', error?.code || 'unknown');
         }
-    }, DAY_MS);
+    };
+    const initialTimer = setTimeout(runPrune, INITIAL_PRUNE_DELAY_MS);
+    if (typeof initialTimer.unref === 'function') initialTimer.unref();
+
+    const interval = setInterval(runPrune, DAY_MS);
     if (typeof interval.unref === 'function') interval.unref();
     return interval;
 }
