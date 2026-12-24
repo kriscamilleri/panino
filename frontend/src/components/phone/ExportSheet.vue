@@ -212,7 +212,12 @@ async function run(action) {
             sanitize: (html) => DOMPurify.sanitize(html),
             pageSize: paper.value,
         })
-        const blob = await requestPdf({ apiUrl: API_URL, token: authStore.token, body })
+        const blob = await requestPdf({
+            apiUrl: API_URL,
+            token: authStore.token,
+            body,
+            fetchImpl: (url, opts) => (typeof authStore.authFetch === 'function' ? authStore.authFetch(url, opts) : fetch(url, opts)),
+        })
         const name = pdfFileName(file.value.title)
         if (action === 'share') {
             const shared = new File([blob], name, { type: 'application/pdf' })

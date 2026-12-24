@@ -36,6 +36,23 @@
         </div>
 
         <div class="mt-8 border-t border-gray-200 pt-6">
+            <h2 class="pn-title-modal mb-2">Sessions</h2>
+            <p class="text-sm text-gray-600 mb-3">
+                Sign out of Panino on every other browser and device while staying signed in here.
+            </p>
+            <BaseButton
+                variant="secondary"
+                size="md"
+                :disabled="signingOutOthers || !syncStore.isOnline"
+                data-testid="settings-sign-out-others-button"
+                @click="signOutOtherDevices"
+            >
+                <LogOut class="w-4 h-4" />
+                <span>{{ signingOutOthers ? 'Signing out...' : 'Sign out other devices' }}</span>
+            </BaseButton>
+        </div>
+
+        <div class="mt-8 border-t border-gray-200 pt-6">
             <h2 class="pn-title-modal mb-3">Tools</h2>
             <div class="flex flex-wrap items-center gap-3">
                 <BaseButton variant="secondary" size="md" @click="goToImages" data-testid="settings-images-button">
@@ -69,21 +86,46 @@ import { useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
 import { useAuthStore } from '@/store/authStore';
 import { useSyncStore } from '@/store/syncStore';
+import { useUiStore } from '@/store/uiStore';
 import AccountLayout from '@/components/AccountLayout.vue';
 import ChangePasswordForm from '@/components/ChangePasswordForm.vue';
 import BaseButton from '@/components/BaseButton.vue';
 import AddonsSection from '@/components/AddonsSection.vue';
 import { useAddonReturn } from '@/composables/useAddonReturn';
 import { useAddonsStore } from '@/store/addonsStore';
-import { Image, FileText, Users } from 'lucide-vue-next';
+import { Image, FileText, Users, LogOut } from 'lucide-vue-next';
 
 const authStore = useAuthStore();
 const syncStore = useSyncStore();
+const uiStore = useUiStore();
 const addonsStore = useAddonsStore();
 const router = useRouter();
 useAddonReturn();
 const { user } = storeToRefs(authStore);
 const loadingProfile = ref(true);
+const signingOutOthers = ref(false);
+
+async function signOutOtherDevices() {
+    if (signingOutOthers.value) return;
+    signingOutOthers.value = true;
+    try {
+        const result = await authStore.logoutOtherDevices();
+        const count = Number(result?.revokedCount || 0);
+        if (count > 0) {
+            uiStore.addToast(
+                `Signed out of ${count} other ${count === 1 ? 'device' : 'devices'}.`,
+                'success',
+                4000,
+            );
+        } else {
+            uiStore.addToast('No other active devices to sign out.', 'info', 4000);
+        }
+    } catch (error) {
+        uiStore.addToast(error.message || 'Could not sign out other devices.', 'error', 5000);
+    } finally {
+        signingOutOthers.value = false;
+    }
+}
 
 function goToImages() {
     router.push('/images');

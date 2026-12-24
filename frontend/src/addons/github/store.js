@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { useAuthStore } from '@/store/authStore';
+import { fetchWithAuth } from '@/utils/authFetch';
 
 const IS_PROD = import.meta.env.PROD;
 const API_BASE = IS_PROD ? '/api' : (import.meta.env.VITE_API_SERVICE_URL || 'http://localhost:8000');
@@ -21,15 +22,7 @@ export const useGithubBackupStore = defineStore('githubBackupStore', () => {
 
     async function authFetch(path, options = {}) {
         const authStore = useAuthStore();
-        const headers = {
-            ...(options.headers || {}),
-            Authorization: `Bearer ${authStore.token}`,
-        };
-
-        const response = await fetch(`${API_BASE}${path}`, {
-            ...options,
-            headers,
-        });
+        const response = await fetchWithAuth(authStore, `${API_BASE}${path}`, options);
 
         let payload;
         try {

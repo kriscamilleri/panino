@@ -37,6 +37,9 @@ export const useSpacesStore = defineStore("spacesStore", () => {
     .sort((a, b) => a.name.localeCompare(b.name)));
 
   async function request(path, options = {}, allowRetry = true) {
+    if (allowRetry && typeof authStore.ensureFreshToken === "function") {
+      await authStore.ensureFreshToken();
+    }
     const response = await fetch(`${API_URL}${path}`, {
       ...options,
       headers: {

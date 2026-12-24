@@ -38,10 +38,11 @@ function isValidRequestId(value) {
 }
 
 /** Creates the per-socket state stored in the `clients` map at handshake. */
-export function createClientState({ userId, siteId }) {
+export function createClientState({ userId, siteId, sessionId = null }) {
   return {
     userId,
     siteId,
+    sessionId,
     // dbKey -> siteId, the v1 subscription set. Starts empty per COLLAB-00
     // §4 ("new sockets begin with empty subscriptions"); the legacy
     // userId/siteId fields above remain the sole source of truth for
@@ -469,6 +470,34 @@ export function notifySpaceMembershipChanged(clients, versionsByUser) {
   });
 }
 
+/**
+ * Close open WebSocket connections belonging to revoked sessions.
+ * Pass `sessionId` to close one specific session, or `exceptSessionId` to close
+ * every other session for `userId`. Omit both to close all of `userId`'s sockets.
+ */
+export function disconnectRevokedSessions(
+  clients,
+  userId,
+  { sessionId = null, exceptSessionId = null } = {},
+) {
+  let closed = 0;
+  clients?.forEach((clientState, clientWs) => {
+    if (clientState.userId !== userId) return;
+    if (sessionId) {
+      if (clientState.sessionId !== sessionId) return;
+    } else if (exceptSessionId && clientState.sessionId === exceptSessionId) {
+      return;
+    }
+    try {
+      clientWs.close(1008, "Session revoked");
+      closed += 1;
+    } catch {
+      // Best-effort; the socket may already be closing.
+    }
+  });
+  return closed;
+}
+
 function countConnectionsForUser(clients, userId) {
   let count = 0;
   clients.forEach((clientState) => {
@@ -527,7 +556,11 @@ export function attachWebSocketHandlers(wss, clients, jwtSecret) {
         return ws.close(1008, "Too many connections for this account");
       }
 
-      const clientState = createClientState({ userId, siteId });
+      const clientState = createClientState({
+        userId,
+        siteId,
+        sessionId: typeof payload.sid === "string" ? payload.sid : null,
+      });
       clientState.collabManager = collabManager;
       clients.set(ws, clientState);
       console.log("WebSocket client connected and authenticated");

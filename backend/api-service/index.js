@@ -10,6 +10,7 @@ import { WebSocketServer } from 'ws';
 // First: registers every add-on (routes, tables, hooks) before anything opens a database.
 import './addons/index.js';
 import { authRoutes, authenticateToken } from './auth.js';
+import { startSessionMaintenanceJob } from './sessions.js';
 import { syncRoutes } from './sync.js';
 import { imageRoutes, startImageOrphanPruneJob } from './image.js';
 import { pdfRoutes } from './pdf.js'; // Import the new route
@@ -40,6 +41,7 @@ if (process.env.NODE_ENV !== 'test') {
     startRevisionMaintenanceJob();
     startSpaceDeletionJob();
     startCollabRecoveryJob();
+    startSessionMaintenanceJob();
 }
 
 const PORT = process.env.PORT || 8000;

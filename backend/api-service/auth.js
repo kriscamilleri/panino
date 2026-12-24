@@ -3,33 +3,95 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { getAuthDb, getUserDbSizeBytes, isDatabaseBusyError, respondDatabaseBusy } from './db.js';
+import {
+    createSession,
+    refreshSession,
+    revokeSessionById,
+    revokeSessionByToken,
+    revokeUserSessions,
+} from './sessions.js';
+import { disconnectRevokedSessions } from './websocket.js';
 
 export const authRoutes = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-for-dev';
 
+const REFRESH_RATE_LIMIT = 60;
+const REFRESH_RATE_WINDOW_MS = 60 * 1000;
+const refreshRateHits = new Map();
+
+/** Test hook: clear in-memory refresh rate-limit counters. */
+export function resetRefreshRateLimiter() {
+    refreshRateHits.clear();
+}
+
+function getClientIp(req) {
+    const forwarded = req.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.trim()) {
+        return forwarded.split(',')[0].trim();
+    }
+    return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function checkRefreshRateLimit(req, res) {
+    const key = getClientIp(req);
+    const now = Date.now();
+    const cutoff = now - REFRESH_RATE_WINDOW_MS;
+    const recent = (refreshRateHits.get(key) || []).filter((ts) => ts > cutoff);
+    if (recent.length >= REFRESH_RATE_LIMIT) {
+        const retryAfter = Math.max(1, Math.ceil((recent[0] + REFRESH_RATE_WINDOW_MS - now) / 1000));
+        res.setHeader('Retry-After', String(retryAfter));
+        res.status(429).json({ error: 'Too many refresh requests. Try again shortly.', code: 'RATE_LIMITED' });
+        return false;
+    }
+    recent.push(now);
+    refreshRateHits.set(key, recent);
+    if (refreshRateHits.size > 10_000) {
+        for (const [entryKey, timestamps] of refreshRateHits) {
+            if (timestamps.every((ts) => ts <= cutoff)) refreshRateHits.delete(entryKey);
+        }
+    }
+    return true;
+}
+
+function setNoStoreHeaders(res) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+}
+
+function extractBearerToken(req) {
+    const authHeader = req.headers['authorization'];
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+        return authHeader.split(' ')[1] || '';
+    }
+    return '';
+}
+
 // Middleware to authenticate JWT
 export const authenticateToken = (req, res, next) => {
-    let token;
-    const authHeader = req.headers['authorization'];
+    let token = extractBearerToken(req);
 
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-        // Standard case: token from Authorization header
-        token = authHeader.split(' ')[1];
-    } else if (req.query.token) {
+    if (!token && req.query.token) {
         // Fallback for requests that cannot set headers (e.g., <img> src)
         token = req.query.token;
     }
 
     if (!token) {
-        return res.status(401).json({ error: 'Unauthorized: No token provided' });
+        return res.status(401).json({ error: 'Unauthorized: No token provided', code: 'NO_TOKEN' });
     }
 
     jwt.verify(token, JWT_SECRET, (err, payload) => {
         if (err) {
             console.error('JWT verification failed:', err.message);
-            return res.status(403).json({ error: 'Forbidden: Invalid token' });
+            const expired = err.name === 'TokenExpiredError';
+            return res.status(401).json({
+                error: expired ? 'Unauthorized: Token expired' : 'Unauthorized: Invalid token',
+                code: expired ? 'TOKEN_EXPIRED' : 'INVALID_TOKEN',
+            });
         }
-        req.user = { user_id: payload.user_id };
+        req.user = {
+            user_id: payload.user_id,
+            sid: typeof payload.sid === 'string' ? payload.sid : null,
+        };
         next();
     });
 };
@@ -49,14 +111,17 @@ authRoutes.post('/login', (req, res) => {
             return res.status(401).json({ error: 'Invalid credentials' });
         }
 
-        const token = jwt.sign({ user_id: user.id, sub: user.id, name: user.name, email: user.email }, JWT_SECRET, { expiresIn: '7d' });
-        res.json({ 
-            token, 
+        const session = createSession(user, { userAgent: req.headers['user-agent'] });
+        setNoStoreHeaders(res);
+        res.json({
+            token: session.token,
+            refreshToken: session.refreshToken,
+            expiresAt: session.expiresAt,
             user: {
                 id: user.id,
                 name: user.name,
-                email: user.email
-            }
+                email: user.email,
+            },
         });
     } catch (error) {
         if (isDatabaseBusyError(error)) return respondDatabaseBusy(res);
@@ -65,28 +130,110 @@ authRoutes.post('/login', (req, res) => {
     }
 });
 
-// POST /refresh - Refresh JWT token
-authRoutes.post('/refresh', authenticateToken, (req, res) => {
+// POST /refresh - Exchange refresh token (or one-time legacy 7d JWT) for a fresh access JWT
+authRoutes.post('/refresh', (req, res) => {
+    setNoStoreHeaders(res);
+    if (!checkRefreshRateLimit(req, res)) return undefined;
+
+    const rawRefreshToken = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : '';
+    const bearerToken = extractBearerToken(req);
+
     try {
-        const db = getAuthDb();
-        const user = db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(req.user.user_id);
-        
-        if (!user) {
-            return res.status(404).json({ error: 'User not found' });
+        if (rawRefreshToken) {
+            const refreshed = refreshSession(rawRefreshToken);
+            if (!refreshed) {
+                return res.status(401).json({ error: 'Session expired', code: 'SESSION_EXPIRED' });
+            }
+            return res.json({
+                token: refreshed.token,
+                expiresAt: refreshed.expiresAt,
+                user_id: refreshed.user.id,
+            });
         }
 
-        // Issue a new token
-        const token = jwt.sign(
-            { user_id: user.id, sub: user.id, name: user.name, email: user.email },
-            JWT_SECRET,
-            { expiresIn: '7d' }
-        );
+        if (bearerToken) {
+            // One-time migration path for already-signed-in browsers holding a
+            // legacy stateless 7-day JWT (which has no `sid` claim).
+            let payload;
+            try {
+                payload = jwt.verify(bearerToken, JWT_SECRET);
+            } catch {
+                return res.status(401).json({ error: 'Session expired', code: 'SESSION_EXPIRED' });
+            }
+            if (payload.sid || !payload.user_id) {
+                return res.status(401).json({ error: 'Session expired', code: 'SESSION_EXPIRED' });
+            }
 
-        res.json({ token, user_id: user.id });
+            const db = getAuthDb();
+            const user = db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(payload.user_id);
+            if (!user) {
+                return res.status(401).json({ error: 'Session expired', code: 'SESSION_EXPIRED' });
+            }
+
+            const session = createSession(user, { userAgent: req.headers['user-agent'] });
+            return res.json({
+                token: session.token,
+                refreshToken: session.refreshToken,
+                expiresAt: session.expiresAt,
+                user_id: user.id,
+            });
+        }
+
+        return res.status(401).json({ error: 'Unauthorized: No token provided', code: 'NO_TOKEN' });
     } catch (error) {
         if (isDatabaseBusyError(error)) return respondDatabaseBusy(res);
         console.error('Token refresh error:', error);
-        res.status(500).json({ error: 'Internal server error' });
+        return res.status(500).json({ error: 'Internal server error' });
+    }
+});
+
+// POST /logout - Revoke the current device session (idempotent)
+authRoutes.post('/logout', (req, res) => {
+    const rawRefreshToken = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : '';
+    const bearerToken = extractBearerToken(req);
+
+    try {
+        if (rawRefreshToken) {
+            const revoked = revokeSessionByToken(rawRefreshToken);
+            if (revoked) {
+                disconnectRevokedSessions(req.clients, revoked.userId, { sessionId: revoked.sessionId });
+            }
+            return res.json({ ok: true });
+        }
+
+        if (bearerToken) {
+            try {
+                const payload = jwt.verify(bearerToken, JWT_SECRET);
+                if (payload?.user_id && typeof payload.sid === 'string') {
+                    revokeSessionById(payload.sid, payload.user_id);
+                    disconnectRevokedSessions(req.clients, payload.user_id, { sessionId: payload.sid });
+                }
+            } catch {
+                // Logout is idempotent even when the access JWT is expired or malformed.
+            }
+        }
+
+        return res.json({ ok: true });
+    } catch (error) {
+        if (isDatabaseBusyError(error)) return respondDatabaseBusy(res);
+        console.error('Logout error:', error);
+        return res.status(500).json({ error: 'Internal server error' });
+    }
+});
+
+// POST /logout-all - Revoke all active sessions (or all other devices when keepCurrent is true)
+authRoutes.post('/logout-all', authenticateToken, (req, res) => {
+    const keepCurrent = req.body?.keepCurrent === true;
+    const exceptSessionId = keepCurrent ? req.user.sid : null;
+
+    try {
+        const revokedCount = revokeUserSessions(req.user.user_id, { exceptSessionId });
+        disconnectRevokedSessions(req.clients, req.user.user_id, { exceptSessionId });
+        return res.json({ revokedCount });
+    } catch (error) {
+        if (isDatabaseBusyError(error)) return respondDatabaseBusy(res);
+        console.error('Logout all error:', error);
+        return res.status(500).json({ error: 'Internal server error' });
     }
 });
 
@@ -99,7 +246,7 @@ authRoutes.get('/me', authenticateToken, (req, res) => {
 
         res.json({
             ...user,
-            database_size_bytes: getUserDbSizeBytes(req.user.user_id)
+            database_size_bytes: getUserDbSizeBytes(req.user.user_id),
         });
     } catch (error) {
         if (isDatabaseBusyError(error)) return respondDatabaseBusy(res);
@@ -108,7 +255,7 @@ authRoutes.get('/me', authenticateToken, (req, res) => {
     }
 });
 
-// POST /me/password - Update current user's password
+// POST /me/password - Update current user's password and revoke other sessions
 authRoutes.post('/me/password', authenticateToken, (req, res) => {
     const { currentPassword, newPassword } = req.body;
     const userId = req.user.user_id;
@@ -131,6 +278,10 @@ authRoutes.post('/me/password', authenticateToken, (req, res) => {
 
         const newPasswordHash = bcrypt.hashSync(newPassword, 10);
         db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newPasswordHash, userId);
+
+        const exceptSessionId = req.user.sid || null;
+        revokeUserSessions(userId, { exceptSessionId });
+        disconnectRevokedSessions(req.clients, userId, { exceptSessionId });
 
         res.json({ message: 'Password updated successfully.' });
     } catch (error) {

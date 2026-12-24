@@ -25,6 +25,9 @@ export const useSpaceTransferStore = defineStore("spaceTransferStore", () => {
   ));
 
   async function request(path, options = {}, allowRetry = true) {
+    if (allowRetry && typeof authStore.ensureFreshToken === "function") {
+      await authStore.ensureFreshToken();
+    }
     const response = await fetch(`${API_URL}${path}`, {
       ...options,
       headers: {

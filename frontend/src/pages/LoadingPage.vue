@@ -32,9 +32,11 @@ import { ref, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useSyncStore } from '@/store/syncStore';
 import { useDocStore } from '@/store/docStore';
+import { useAuthStore } from '@/store/authStore';
 
 const syncStore = useSyncStore();
 const docStore = useDocStore();
+const authStore = useAuthStore();
 const router = useRouter();
 const route = useRoute();
 
@@ -48,6 +50,12 @@ async function initialize() {
   try {
     statusMessage.value = 'Initializing local database...';
     await syncStore.initializeDB();
+
+    // Ensure a fresh access JWT before initial sync & WebSocket when online.
+    if (syncStore.isOnline && authStore.isAuthenticated) {
+      statusMessage.value = 'Refreshing session...';
+      await authStore.ensureFreshToken();
+    }
 
     // ✅ FIX: Perform the first sync to pull data from the server.
     statusMessage.value = 'Syncing with server...';

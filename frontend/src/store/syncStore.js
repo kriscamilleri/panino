@@ -27,6 +27,7 @@ import {
 } from "@panino/content-merge";
 import { v4 as uuidv4 } from "uuid";
 import { deleteLocalDatabase, purgeCachedSpaceResponses } from "@/utils/localDatabaseStorage";
+import { fetchWithAuth } from "@/utils/authFetch";
 import {
   clockStorageKey,
   isStorageQuotaError,
@@ -723,6 +724,15 @@ export const useSyncStore = defineStore("syncStore", () => {
         const uiStore = useUiStore();
         uiStore.addToast("Back online! Syncing your documents...", "success", 3000);
 
+        // Ensure a fresh access JWT before reconnecting WebSocket, syncing, and refreshing spaces.
+        if (typeof auth.ensureFreshToken === "function") {
+          const ensured = await auth.ensureFreshToken();
+          if (ensured.expired) {
+            await handleSessionExpired();
+            return;
+          }
+        }
+
         // Reconnect websocket and sync
         connectWebSocket();
         sync();
@@ -1249,9 +1259,7 @@ export const useSyncStore = defineStore("syncStore", () => {
     let liveSessions = false;
     do {
       const suffix = cursor ? `?limit=25&cursor=${encodeURIComponent(cursor)}` : "?limit=25";
-      const response = await fetch(`${API_URL}/spaces${suffix}`, {
-        headers: { Authorization: `Bearer ${auth.token || ""}` },
-      });
+      const response = await fetchWithAuth(auth, `${API_URL}/spaces${suffix}`);
       if (response.status === 404) return null;
       if (!response.ok) throw new Error(`Space discovery failed: ${response.status}`);
       const page = await response.json();
@@ -1547,9 +1555,17 @@ export const useSyncStore = defineStore("syncStore", () => {
         body: JSON.stringify(body),
       });
       if ((response.status === 401 || response.status === 403) && allowAuthRetry) {
-        if (await auth.refreshToken()) {
+        const refreshed = typeof auth.refreshSession === "function"
+          ? await auth.refreshSession({ force: true })
+          : { ok: Boolean(await auth.refreshToken()), expired: true };
+        if (refreshed.ok) {
           entry.isSyncing = false;
           return syncDatabase(entry, { allowAuthRetry: false });
+        }
+        if (!refreshed.expired) {
+          const error = new Error(`Sync failed for ${entry.dbKey}: ${response.status}`);
+          error.status = response.status;
+          throw error;
         }
       }
       if (response.status === 401 || response.status === 403) {
@@ -1727,13 +1743,28 @@ export const useSyncStore = defineStore("syncStore", () => {
   async function handleSocketClosed(event) {
     const refused = event?.code === 1008 ? String(event.reason || "") : "";
 
+    if (/session revoked/i.test(refused)) {
+      await handleSessionExpired();
+      return;
+    }
+
     if (/token/i.test(refused)) {
-      if (await useAuthStore().refreshToken()) {
+      const auth = useAuthStore();
+      const refreshed = typeof auth.refreshSession === "function"
+        ? await auth.refreshSession({ force: true })
+        : { ok: Boolean(await auth.refreshToken()), expired: true };
+      if (refreshed.ok) {
         scheduleReconnect(reconnectDelayMs(reconnectAttempts));
         reconnectAttempts += 1;
         return;
       }
-      await handleSessionExpired();
+      if (refreshed.expired) {
+        await handleSessionExpired();
+        return;
+      }
+      // Transient refresh failure (offline / 503): retry with backoff instead of expiring session.
+      scheduleReconnect(reconnectDelayMs(reconnectAttempts));
+      reconnectAttempts += 1;
       return;
     }
 
@@ -1759,7 +1790,29 @@ export const useSyncStore = defineStore("syncStore", () => {
     if (ws.value || !syncEnabled.value) return;
     const auth = useAuthStore();
     const personalEntry = databases.value.get(personalDbKey.value);
-    if (!auth.token || !personalEntry?.siteId) return;
+    if (!personalEntry?.siteId) return;
+    if (!auth.token && !auth.isAuthenticated) return;
+
+    const needsFreshToken = typeof auth.ensureFreshToken === "function" && (
+      !auth.token
+      || (typeof auth.isTokenExpiring === "function" && auth.isTokenExpiring(60 * 1000))
+    );
+    if (needsFreshToken) {
+      shouldReconnect = true;
+      void auth.ensureFreshToken({ leewayMs: 60 * 1000 }).then((res) => {
+        if (res.ok && syncEnabled.value && isOnline.value && !ws.value) {
+          connectWebSocket();
+        } else if (res.expired) {
+          void handleSessionExpired();
+        } else if (syncEnabled.value && isOnline.value && !ws.value) {
+          scheduleReconnect(reconnectDelayMs(reconnectAttempts));
+          reconnectAttempts += 1;
+        }
+      });
+      return;
+    }
+
+    if (!auth.token) return;
 
     shouldReconnect = true;
     console.info("[Sync] Connecting WebSocket...");
@@ -1917,6 +1970,7 @@ export const useSyncStore = defineStore("syncStore", () => {
     onRemoteChangesApplied,
     connectWebSocket,
     disconnectWebSocket,
+    handleSessionExpired,
     addWebSocketListener,
     sendWebSocketMessage,
     setCollabRemoteGuard,
