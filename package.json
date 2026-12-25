@@ -10,6 +10,8 @@
     "test:be:host": "npm test --prefix backend/api-service",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
+    "ios:contract": "node scripts/build-ios-contract.mjs",
+    "ios:contract:check": "node scripts/build-ios-contract.mjs --check",
     "doctor": "./scripts/doctor.sh",
     "llm": "node combine-files.cjs",
     "llmfe": "node combine-files.cjs --path ./frontend/",
