@@ -54,6 +54,8 @@ function resolveEsbuildBin() {
       ? path.join(path.resolve(process.env.YJS_RESOLVE_DIR), 'node_modules/.bin/esbuild')
       : null,
     path.join(repoRoot, 'frontend/node_modules/.bin/esbuild'),
+    path.join(repoRoot, 'shared/node_modules/.bin/esbuild'),
+    path.join(repoRoot, 'backend/api-service/node_modules/.bin/esbuild'),
     path.join(repoRoot, 'node_modules/.bin/esbuild'),
   ].filter(Boolean);
   for (const bin of candidates) {
@@ -90,7 +92,7 @@ function bundleJs(esbuildBin, entryFile, { globalName, stdinSource, resolveDir }
   });
 }
 
-function buildArtifacts() {
+function buildArtifacts(outDir) {
   const esbuildBin = resolveEsbuildBin();
   const artifacts = new Map();
 
@@ -240,6 +242,21 @@ function buildArtifacts() {
       ].join('\n'),
     });
     artifacts.set('panino-yjs-bundle.js', yjsBundle);
+  } else if (outDir) {
+    // Preserve an already-bundled `panino-yjs-bundle.js` and its version when
+    // rebuilding the shared contract on a host without `frontend/node_modules`.
+    const existingYjs = path.join(outDir, 'panino-yjs-bundle.js');
+    const existingManifestPath = path.join(outDir, 'contract-manifest.json');
+    if (fs.existsSync(existingYjs)) {
+      artifacts.set('panino-yjs-bundle.js', fs.readFileSync(existingYjs, 'utf8'));
+      if (fs.existsSync(existingManifestPath)) {
+        try {
+          yjsVersion = JSON.parse(fs.readFileSync(existingManifestPath, 'utf8')).yjsVersion ?? null;
+        } catch {
+          yjsVersion = null;
+        }
+      }
+    }
   }
 
   for (const fixture of ['document.md', 'document.html']) {
@@ -272,7 +289,7 @@ function buildArtifacts() {
 
 function main() {
   const { outDir, check } = parseArgs(process.argv.slice(2));
-  const artifacts = buildArtifacts();
+  const artifacts = buildArtifacts(outDir);
 
   if (check) {
     const diffs = [];

@@ -85,8 +85,12 @@ import * as documentLinks from './documentLinks.js';
 import * as documentOutline from './documentOutline.js';
 import * as documentSearch from './documentSearch.js';
 import * as frontMatter from './frontMatter.js';
+import * as lineDiff from './lineDiff.js';
 import * as markdownRender from './markdownRender.js';
+import * as markdownTasks from './markdownTasks.js';
 import * as markerBlocks from './markerBlocks.js';
+import * as odooSaleOrderBlock from './odooSaleOrderBlock.js';
+import * as odooSaleOrderLayout from './odooSaleOrderLayout.js';
 import * as pdfRequest from './pdfRequest.js';
 import * as printStyleRules from './printStyleRules.js';
 import * as propertyFilter from './propertyFilter.js';
@@ -107,8 +111,12 @@ export const PaninoShared = Object.freeze({
   documentOutline,
   documentSearch,
   frontMatter,
+  lineDiff,
   markdownRender,
+  markdownTasks,
   markerBlocks,
+  odooSaleOrderBlock,
+  odooSaleOrderLayout,
   pdfRequest,
   printStyleRules,
   propertyFilter,

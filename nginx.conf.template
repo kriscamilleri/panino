@@ -62,11 +62,10 @@ server {
         proxy_send_timeout 300s;
     }
 
-    # == OAuth discovery (AI agents add-on) ==
-    # RFC 8414 and RFC 9728 fix these documents at the site root, so they are
-    # proxied as they are (no /api prefix to strip). The API answers 404 while
-    # the add-on is not offered.
-    location ~ ^/\.well-known/oauth-(authorization-server|protected-resource)(/.*)?$ {
+    # == OAuth discovery (AI agents add-on) & Apple Universal Links ==
+    # RFC 8414, RFC 9728, and Apple AASA fix these documents at the site root,
+    # so they are proxied as they are (no /api prefix to strip).
+    location ~ ^/\.well-known/(oauth-(authorization-server|protected-resource)(/.*)?|apple-app-site-association)$ {
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

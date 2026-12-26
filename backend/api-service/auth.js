@@ -1,8 +1,17 @@
 // /backend/api-service/auth.js
 import express from 'express';
+import fs from 'fs';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { getAuthDb, getUserDbSizeBytes, isDatabaseBusyError, respondDatabaseBusy } from './db.js';
+import {
+    deleteDb,
+    getAuthDb,
+    getSpacesDb,
+    getUserDbSizeBytes,
+    isDatabaseBusyError,
+    respondDatabaseBusy,
+} from './db.js';
+import { deleteSpaceUploads, resolveDatabaseUploadRoot } from './spaceStorage.js';
 import {
     createSession,
     refreshSession,
@@ -10,7 +19,7 @@ import {
     revokeSessionByToken,
     revokeUserSessions,
 } from './sessions.js';
-import { disconnectRevokedSessions } from './websocket.js';
+import { closeCollabSpaceSessions, disconnectRevokedSessions, revokeSpaceSubscribers } from './websocket.js';
 
 export const authRoutes = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-for-dev';
@@ -288,5 +297,96 @@ authRoutes.post('/me/password', authenticateToken, (req, res) => {
         if (isDatabaseBusyError(error)) return respondDatabaseBusy(res);
         console.error('Password update error:', error);
         res.status(500).json({ error: 'Internal server error.' });
+    }
+});
+
+// DELETE /me - Permanently delete the authenticated user's account (App Store Guideline 5.1.1(v))
+authRoutes.delete('/me', authenticateToken, (req, res) => {
+    const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const userId = req.user.user_id;
+
+    if (!currentPassword) {
+        return res.status(400).json({ error: 'Current password is required to delete your account.' });
+    }
+
+    try {
+        const authDb = getAuthDb();
+        const user = authDb.prepare('SELECT id, password_hash FROM users WHERE id = ?').get(userId);
+        if (!user || !bcrypt.compareSync(currentPassword, user.password_hash)) {
+            return res.status(401).json({ error: 'Incorrect current password.' });
+        }
+
+        // Refuse if the user owns any active Shared Space that has other members.
+        const spacesDb = getSpacesDb();
+        const ownedSpaces = spacesDb.prepare(`
+            SELECT s.id, s.name,
+                   (SELECT COUNT(*) FROM space_members sm WHERE sm.space_id = s.id) AS member_count
+            FROM spaces s
+            WHERE s.owner_user_id = ? AND s.status = 'active'
+        `).all(userId);
+
+        const sharedOwnedSpaces = ownedSpaces.filter((s) => Number(s.member_count) > 1);
+        if (sharedOwnedSpaces.length > 0) {
+            return res.status(409).json({
+                error: 'Transfer ownership or delete Shared Spaces with other members before deleting your account.',
+                code: 'OWNED_SPACES_EXIST',
+                spaces: sharedOwnedSpaces.map((s) => ({ id: s.id, name: s.name })),
+            });
+        }
+
+        // Remove memberships and clean up solo-owned spaces.
+        const soloSpaceIds = ownedSpaces.map((s) => s.id);
+        const memberSpaces = spacesDb.prepare('SELECT space_id FROM space_members WHERE user_id = ?').all(userId);
+        spacesDb.transaction(() => {
+            spacesDb.prepare('DELETE FROM space_members WHERE user_id = ?').run(userId);
+            spacesDb.prepare('DELETE FROM space_user_versions WHERE user_id = ?').run(userId);
+            spacesDb.prepare('DELETE FROM space_transfers WHERE actor_user_id = ?').run(userId);
+            for (const spaceId of soloSpaceIds) {
+                spacesDb.prepare('DELETE FROM space_invites WHERE space_id = ?').run(spaceId);
+                spacesDb.prepare('DELETE FROM space_members WHERE space_id = ?').run(spaceId);
+                spacesDb.prepare('DELETE FROM spaces WHERE id = ?').run(spaceId);
+            }
+        })();
+
+        for (const row of memberSpaces) {
+            revokeSpaceSubscribers(req.clients, `space:${row.space_id}`, [userId]);
+        }
+        for (const spaceId of soloSpaceIds) {
+            closeCollabSpaceSessions(req.clients, `space:${spaceId}`);
+            deleteDb(`space:${spaceId}`);
+            deleteSpaceUploads(spaceId);
+        }
+
+        // Revoke all sessions, disconnect sockets, and delete auth rows.
+        revokeUserSessions(userId);
+        disconnectRevokedSessions(req.clients, userId);
+
+        authDb.transaction(() => {
+            const auxTables = authDb.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'users' AND name NOT LIKE 'sqlite_%'",
+            ).all();
+            for (const { name } of auxTables) {
+                if (!/^[a-zA-Z0-9_]+$/.test(name)) continue;
+                const cols = authDb.prepare(`PRAGMA table_info("${name}")`).all();
+                if (cols.some((c) => c.name === 'user_id')) {
+                    authDb.prepare(`DELETE FROM "${name}" WHERE user_id = ?`).run(userId);
+                }
+            }
+            authDb.prepare('DELETE FROM users WHERE id = ?').run(userId);
+        })();
+
+        // Delete personal SQLite DB and uploaded files.
+        const personalDbKey = `user:${userId}`;
+        deleteDb(personalDbKey);
+        const uploadRoot = resolveDatabaseUploadRoot(personalDbKey);
+        if (uploadRoot && fs.existsSync(uploadRoot)) {
+            fs.rmSync(uploadRoot, { recursive: true, force: true });
+        }
+
+        return res.status(204).end();
+    } catch (error) {
+        if (isDatabaseBusyError(error)) return respondDatabaseBusy(res);
+        console.error('Delete account error:', error);
+        return res.status(500).json({ error: 'Internal server error.' });
     }
 });
