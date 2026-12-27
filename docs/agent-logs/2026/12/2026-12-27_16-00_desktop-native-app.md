@@ -201,3 +201,10 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - `cargo clippy --workspace --all-targets --offline -- -D warnings`: **0 warnings, 0 errors**.
 - `cargo test --workspace --offline`: **266 passed, 0 failed** (`146` `panino-desktop` incl. `all_bundled_lucide_icons_load_valid_svg`, `87` `panino-core`, `15` `panino-preview-blitz`, `9` `crsql_*`, etc.).
 - Layer 3 Vulkan/X11 capture (`tests/e2e/web_parity_scenario.json`, 1280×800 @ 2x Intel LNL Vulkan): **11/11 PASS**, visually inspected every PNG (`after_workspace_light`, `after_workspace_dark`, `after_collab_light`, `after_collab_dark`, `after_stale_toc_light`, `after_search_light`, `after_spaces_light`, `after_templates_light`, `after_images_light`, `after_import_light`, `after_github_light`).
+
+
+### Integrated Client-Side Window Chrome (2026-12-27)
+- Moved the top Panino navbar directly into the client-side window titlebar (`WindowDecorations::Client` + `TitlebarOptions { appears_transparent: true }` + `app_owns_titlebar_drag: true`) in `main.rs` and `workspace/mod.rs::render_integrated_titlebar`.
+- Added center `WindowControlArea::Drag` spacer (with Linux `start_window_move`, double-click `zoom_window`, and right-click `show_window_menu`), integrated `[−] [□] [×]` controls (`WindowControlArea::{Min, Max, Close}` + Linux CSD click handlers, gated on `Decorations::Client` / Windows so tiling/SSD WMs never show duplicates), themed `1px` client frame border, and 8-edge `start_window_resize` hit handling.
+- Kept full-page views (`Spaces`, `Templates`, `Images`) and modals mounted below the integrated titlebar so window controls and drag remain accessible at all times.
+- Verified with `cargo clippy --workspace --all-targets --offline -- -D warnings` (0 warnings), `cargo test --workspace --offline` (266 passed), and Layer 3 host-GPU screenshots (`integrated_light.png`, `integrated_dark.png`, `integrated_spaces.png`, `integrated_import.png` at `2560×1600`).
