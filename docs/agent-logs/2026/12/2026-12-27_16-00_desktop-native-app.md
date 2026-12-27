@@ -175,3 +175,29 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
   3. Physical Linux packaged install smoke of `sh.panino.Desktop.flatpak` (including NVIDIA host `org.freedesktop.Platform.GL.nvidia-*` check) and strict `core24` `.snap` (`gpu-2404`/`mesa-2404`, `password-manager-service`, `network-bind` loopback OAuth).
 - **Local host environment notes:** Docker daemon is off (`DOCKER BLOCKED/OFF`); Node `v22.17.1` installed; `libxkbcommon-x11-dev` symlink was absent on the host (resolved locally via `/tmp/panino-xkb-shim` linking to `/usr/lib/x86_64-linux-gnu/libxkbcommon-x11.so.0`; CI installs `libxkbcommon-x11-dev`).
 - **Non-blocking optional cleanup noted by `SA-Verifier`:** Prune 3 unused Cargo manifest deps (`anyhow`, `ashpd`, `dirs`) in `desktop/crates/panino-core/Cargo.toml` when convenient.
+
+
+---
+
+## Web UI 1:1 Parity Pass (2026-12-27)
+
+### Summary of Visual & Architectural Upgrades
+1. **Multi-Weight Static Typography (`panino-preview-blitz/src/fonts.rs`, `main.rs`):**
+   - Replaced variable-font defaults (where GPUI rendered `SourceSans3-Regular.ttf` at its `ExtraLight 200` default instance) with **13 static TTF weights** (`Noto Sans` Regular/Italic/Bold/BoldItalic, `Source Sans 3` Regular/SemiBold/Bold, `Playfair Display` Regular/SemiBold/Bold, `JetBrains Mono` Regular/Medium/Bold).
+   - Set root desktop chrome font to `Noto Sans` (matching Panino Web's Linux `ui-sans-serif, system-ui, sans-serif` screenshots 1:1), Markdown editor to `JetBrains Mono`, and Blitz Preview `h1`/`h2` to `Playfair Display` `font-weight: 700`.
+2. **Native Bundled Lucide SVG Icons (`crates/panino-desktop/src/icons.rs`, `assets/icons/*.svg`):**
+   - Extracted 68 Lucide outline SVGs directly from `frontend/node_modules/lucide-vue-next` and embedded them via `gpui::AssetSource` (`PaninoAssets` + `render_icon`).
+3. **`BaseButton` Sizes, Hover States & Chrome (`settings/mod.rs`, `workspace/mod.rs`):**
+   - Added `ButtonSize::{Sm, Md}`, `render_button_styled`, `render_icon_button`, `render_toolbar_button`, and `render_page_shell` with Light & Dark hover states matching `BaseButton.vue` and `main.css`.
+   - Matched `Navbar.vue` (`View`, `Editor`, `Tools`, `Sync On` | `Dark`/`Light`, user name, `About`, `Logout`, `Collapse`) and collapsible `SubMenuBar.vue` (hidden when `None`, full multi-row `.pn-toolbar-button` Editor formatting strip when `SubmenuTab::Editor` is open).
+4. **Unified Documents Sidebar, OverType Editor, Preview & Collab (`sidebar/mod.rs`, `editor/view.rs`, `collab_ui/view.rs`, `toc_ui/mod.rs`):**
+   - Unified `Documents.vue` / `TreeItem.vue` tree (`My Notes` with inline nested folders, inline Documents, compact Web `TagChip`s, `Product & Engineering` Shared Space with member avatars, sticky bottom-right `PanelLeftClose`, and hidden tag bar when inactive).
+   - Clean OverType-style monospace Markdown Editor (no line-number gutter, no duplicate inline toolbar, soft word wrapping, bold headings/`**bold**`, stats bar hidden by default).
+   - Minimal Web `Live session [AL][GH] 0 unsaved changes  Save version  Leave` bar and single-row amber `The table of contents is out of date` + `Refresh` banner at the top of the Preview pane.
+5. **Full-Page Managers & Web-Exact Modals (`spaces_ui/view.rs`, `templates_ui/mod.rs`, `image_manager/view.rs`, `import_export_ui/view.rs`, `addons_ui/github.rs`, `search_ui/mod.rs`):**
+   - Converted `Spaces`, `Templates`, and `Images` to full-page `.pn-panel` + `.pn-table` views with `← Back` headers (no dark modal scrim); matched `Import Data` (`OptionCard` rows), `GitHub Backup` (3 stacked cards + 2×2 metadata grid), and `Search` + floating `PropertyPicker` dropdown card (`Property`, `Condition`, `Value`).
+
+### Verification Results
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: **0 warnings, 0 errors**.
+- `cargo test --workspace --offline`: **266 passed, 0 failed** (`146` `panino-desktop` incl. `all_bundled_lucide_icons_load_valid_svg`, `87` `panino-core`, `15` `panino-preview-blitz`, `9` `crsql_*`, etc.).
+- Layer 3 Vulkan/X11 capture (`tests/e2e/web_parity_scenario.json`, 1280×800 @ 2x Intel LNL Vulkan): **11/11 PASS**, visually inspected every PNG (`after_workspace_light`, `after_workspace_dark`, `after_collab_light`, `after_collab_dark`, `after_stale_toc_light`, `after_search_light`, `after_spaces_light`, `after_templates_light`, `after_images_light`, `after_import_light`, `after_github_light`).
