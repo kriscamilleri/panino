@@ -2,7 +2,7 @@
 
 - **Agent:** Antigravity (Lead Coordinator + Parallel Subagents + Read-Only `SA-Verifier`)
 - **Start:** 2026-12-27 16:00
-- **Status:** In progress (Waves 0–2 complete; Wave 3 in progress)
+- **Status:** In progress (Waves 0–3 complete; Wave 4 in progress)
 - **Branch:** `feature/desktop-native-app` (worktree `.worktrees/desktop-native-app`, branched from `develop` `39fcc89` + merged committed `feature/persistent-sessions` `7b67d32` without disturbing uncommitted work in the main checkout)
 - **Spec:** [`docs/specs/active/desktop-native-app.md`](../../../specs/active/desktop-native-app.md)
 
@@ -19,7 +19,7 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - [x] Gate 0.0 & Wave 0B (`desktop/`): Created private `kriscamilleri/panino-desktop` repo & mounted `desktop/` submodule, landed 4-crate workspace skeleton + CI matrix (`ubuntu-latest` + `windows-latest`), proved all 4 technical spikes (`panino-crsqlite-sys` static `cc::Build` + Rust `rlib`, `rquickjs` + native Rust `TextEncoder`/`Intl` shims + ≥64 KiB safe chunker, native `yrs` ↔ Node `yjs@13.6.32` cross-wire + IME rebase, `panino-preview-blitz` 512px BGRA strip tiles + Parley selection + `cx.drop_image` flat-VRAM GPUI test). Passed `SA-Verifier` **Gate 0.Verify**.
 - [x] Wave 1 (`panino-core`): Complete headless core (`DatabaseRegistry`, dual-cursor `SyncEngine` + 3-way merge + `SPACE_ALLOWED_COLUMNS`, all 7 repositories, `oo7`/WinCred/Argon2id-ChaCha20Poly1305 credentials, PKCE + loopback server, single-flight 401 refresh, full REST & `COLLAB-00`/`05` WS clients, 16 KB `DocumentIndex`, batched Advanced Search, scoped `ImageCache` + `< 1 MB` transcoder, 3 export / 5 import modes, modular `ai`/`github`/`odoo` add-on clients). Passed `SA-Verifier` **Gate 1.Verify**.
 - [x] Wave 2 (`panino-desktop` Alpha): Shell, Workspace Layouts, Library Sidebar, Editor, Blitz Preview, Layer 3 E2E runner + 9 full-window Light/Dark screenshots on Intel Vulkan GPU. Passed `SA-Verifier` **Gate 2.Verify**.
-- [ ] Wave 3: Power features (Styles, PDF, Diffs, Conflicts, Revisions, Templates, Globals, ToC, Image Manager, Import/Export) + Gate 3.Verify.
+- [x] Wave 3: Power features (Styles, PDF + capability-gated HTML preview, Diffs, Conflicts, Revisions, Templates, Globals, ToC + Stale ToC banner, Image Manager, 5-mode Import / 3-format Export) + 11/11 Layer 3 screenshots. Passed `SA-Verifier` **Gate 3.Verify**.
 - [ ] Wave 4: Shared Spaces, Live Yjs Collaboration, Server-Backed Add-ons (`ai`, `github`, `odoo`) + Gate 4.Verify.
 - [ ] Wave 5: OS integrations, Hardware-Vulkan Flatpak + Strict Snap + Windows installer + Gate 5.Verify.
 
@@ -51,6 +51,13 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - Implemented `editor/` (`ropey::Rope` Markdown buffer with LF normalization & O(log N) UTF-8↔16 mapping, 6-field `typewriter.desktop`, `[[` & front-matter tag popovers, conflict-lock read-only guard, formatting toolbar, Stats bar, Document Info panel, clipboard/image insert helpers).
 - Implemented `preview/` & `e2e_harness/` (full Blitz Preview integration with `toggleTaskAt(..., expectedCount)`, `[data-source-line]` scroll sync, Parley multi-root selection + GPUI quad overlay, 1:1 `cx.drop_image` VRAM eviction, Light/Dark stylesheets, bundled font registration, and `--e2e-scenario`/`--screenshot-dir` automated Layer 3 X11+Vulkan capture & pixel sanity checker).
 
+### Wave 3 (`panino-desktop` Power Features)
+- Implemented `styles_ui/` & `pdf_export/` (Named Preview & Print Style editors with Library → Folder → Document inheritance, `POST /render-pdf` → `rfd` Save As + Linux `org.freedesktop.portal.OpenURI.OpenFile` FD / Windows `open::that`, and `ExactHtmlPreviewServer` bound to `127.0.0.1:0` with 128-bit CSPRNG token, constant-time validation, strict CSP, scoped `ImageCache` proxy with zero Bearer JWT leakage, traversal rejection, and TTL auto-shutdown).
+- Implemented `diff_view/` & `revisions_ui/` (pure-Rust Myers diff engine, reusable Light/Dark GPUI `DiffView`, per-region 3-way conflict resolver with `KeepMine`/`UseTheirs`/`KeepBoth`/custom + whole-Document fallback + live clean-merge preview, Revision History sheet with Compare + Save Version + guarded Restore confirmation).
+- Implemented `templates_ui/`, `globals_ui/`, & `toc_ui/` (Template Manager with CRUD + two-step confirmed starter seeding + tokens + style assignments, Global Variables CRUD with in-place edit & atomic transactional key rename + reserved system variables, ToC options modal + `PaninoSharedJSRuntime`-parity Stale ToC detection & responsive inline banner).
+- Implemented `image_manager/` & `import_export_ui/` (`(ServerOrigin, DatabaseKey)`-scoped Image Manager with deterministic `/images/<id>` usage counts, stats, 6 sorts, pagination, and bulk-delete in-use Document warning; 5-mode Import UI with `rfd::FileDialog::pick_folder()` directory portal for Mode 3 and symlink/traversal rejection + 3-format Export excluding local-only tables).
+- Clamped `render_modal_shell` height (`max_h(720px)` with pinned header & footer) and tightened responsive wrapping in `styles_ui` and `toc_ui` after Layer 3 visual inspection caught tall-modal & narrow-banner clipping.
+
 ## Tests & Benchmarks
 
 ### Wave 0A (`SA-Verifier` PASS)
@@ -78,6 +85,11 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo test --workspace --offline`: **PASS** (**168 passed, 0 failed**: `panino-desktop` 48 incl. 6 `#[gpui::test]`, `panino-core` 87, `panino-preview-blitz` 15, `panino-crsqlite-sys` 9, vendored `crsql_*` 9)
 - **2.16 MiB Document Editor Keystroke Latency Benchmark:** **`0.007 ms/keystroke`** (budget `< 5 ms/keystroke`).
 
+### Wave 3 (`SA-Verifier` Gate 3.Verify PASS)
+- `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS** (0 errors, 0 code warnings)
+- `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo test --workspace --offline`: **PASS** (**223 passed, 0 failed**: `panino-desktop` 103, `panino-core` 87, `panino-preview-blitz` 15, `panino-crsqlite-sys` 9, vendored `crsql_*` 9)
+- Audited all Wave 3 §5 security invariants (`ExactHtmlPreviewServer` 128-bit CSPRNG token + strict CSP + scoped `ImageCache` proxy + traversal rejection + TTL shutdown, Mode 3 directory portal + symlink rejection, transactional Global rename, confirmed starter seeding, per-region 3-way conflicts).
+
 ## Verified Screenshots (Layer 3)
 
 ### Gate 2 (`desktop/target/e2e-screenshots/gate2/`, `2660×1774` HiDPI on `Intel(R) Graphics (LNL) (Vulkan)`, seeded live local Panino backend on `:18082`) — `9/9 PASS`
@@ -92,6 +104,21 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 | 7 | `07_layout_reading_light.png` | 217.4 | **PASS** | 2-pane Reading Light (`25/75`) with centered prose, chart, table, and code block |
 | 8 | `08_search_property_picker_light.png` | 217.1 | **PASS** | Light Advanced Search (`Review has:checklist`) + `PropertyPicker` (7 keys, 10 operators) + highlighted matches |
 | 9 | `09_search_property_picker_dark.png` | 30.8 | **PASS** | Dark Advanced Search + `PropertyPicker` + amber-tinted match highlights + Dark Blitz preview |
+
+### Gate 3 (`desktop/target/e2e-screenshots/gate3/`, `2660×1774` HiDPI on `Intel(R) Graphics (LNL) (Vulkan)`, seeded live local Panino backend on `:18083`) — `11/11 PASS`
+| # | Screenshot | Mean Lum | Status | Verified Visual Elements |
+|---|---|---:|---|---|
+| 1 | `01_style_presets_light.png` | 159.1 | **PASS** | Light `Document Styles` modal: Preview/Print tabs, `Inherited from Library` badge, 2-col typography inputs with ellipsis truncation, pinned footer |
+| 2 | `02_style_presets_dark.png` | 29.8 | **PASS** | Dark `Document Styles` parity with crisp contrast & zero horizontal clipping |
+| 3 | `03_stale_toc_banner_light.png` | 215.8 | **PASS** | Unobstructed 3-pane workspace with wrapped amber inline Stale ToC banner (`[Editor]` + message + `Update ToC` + `Dismiss`) |
+| 4 | `03b_toc_options_modal_light.png` | 124.5 | **PASS** | Light `Table of Contents Options` modal (H2–H4 range, Numbered/Bullets, Custom Title, Live ToC Preview, pinned footer) |
+| 5 | `04_conflict_diff_light.png` | 161.7 | **PASS** | Light per-region 3-way conflict resolver (`1 of 2 regions resolved`, Unified/Side-by-Side, Whole Document fallback, `+1/-1` diffs, Live Clean-Merge Preview) |
+| 6 | `05_conflict_diff_dark.png` | 26.4 | **PASS** | Dark 3-way conflict resolver with crisp dark green/red diff tints & amber active region outline |
+| 7 | `06_revisions_compare_light.png` | 165.9 | **PASS** | Light `Revision History` sheet: 2-version timeline, Save Version, Compare (`+25/-1` GPUI `DiffView`), Restore |
+| 8 | `07_image_manager_light.png` | 150.1 | **PASS** | Light `Image Manager`: `Personal` scope, 3 stat cards, sort/bulk controls, amber in-use warning banner naming `Quarterly Review` + `Delete Anyway (1)` |
+| 9 | `08_image_manager_dark.png` | 25.4 | **PASS** | Dark `Image Manager` parity with high-contrast dark amber in-use warning & `Used in 1 Document` badge |
+| 10 | `09_import_export_light.png` | 141.1 | **PASS** | Light `Import & Export` modal: 5 Import modes with Mode 3 (`Directory Portal`) active & XDG portal folder-picker guidance banner |
+| 11 | `10_templates_light.png` | 161.7 | **PASS** | Light `Template Manager`: template list, `Add Starter Templates...`, style/folder pickers, `Available Tokens` chips, pinned footer |
 
 ## Open Items / Notes
 
