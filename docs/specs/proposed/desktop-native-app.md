@@ -32,13 +32,14 @@ This spec defines the architecture, repository layout, Preview engineering strat
 | **Markdown Preview renderer** | **Blitz (`panino-preview-blitz` crate)** — `blitz-html` + `blitz-dom` + `Stylo` + `Taffy` + `Parley` + `blitz-paint` + `anyrender_vello_cpu` | Pure-Rust, zero-JS HTML5 + Gecko `Stylo` CSS engine painting directly into GPUI's canvas. Supports Panino's `DEFAULT_PREVIEW_STYLES`, Named Styles, arbitrary `customCSS`, and `html: true` raw HTML with zero OS WebView airspace bugs. |
 | **Markdown parser & shared JS runtime** | **`markdown-it` + `shared/` via `rquickjs` (`quickjs-ng`)** on a dedicated background worker thread | ~1 MB pure-C99 runtime compiling in ~2 s on Linux and Windows MSVC. Reuses the exact checksummed `panino-shared-bundle.js` built for iOS—no V8 (~30 MB C++) and no diverging Markdown parser. |
 | **Large-document Preview speed (500 KB – 2 MiB)** | Single-pass `markdown-it` under 64 KB; **threshold-gated safe top-level chunking + dirty-chunk `rquickjs` + incremental/windowed Blitz updates** at ≥64 KB | Neutralizes QuickJS's lack of a JIT and avoids full-document Stylo/Taffy/Parley rebuilds on every keystroke, keeping live Preview rebuilds around ~10–25 ms while the editor stays at 120 FPS. |
-| **Live collaboration (`COLLAB-05`)** | Wire-identical Yjs via native **`yrs`** (preferred) or `panino-yjs-bundle.js` in `rquickjs` (decided in Wave 0) | `yrs` eliminates JS bridge overhead on rapid keystrokes while remaining wire-compatible with `yjs@13.6.32`. |
+| **Live collaboration (`COLLAB-05`)** | Wire-identical Yjs via native **`yrs`** (`OffsetKind::Utf16`, 32-bit client IDs, `yrs::merge_updates_v1`, origin-scoped `yrs::UndoManager`) | Matches Panino's single `Y.Text("content")` V1 binary protocol and UTF-16 `{ cursor, selection }` presence offsets byte-for-byte with zero JS bridge overhead; Desktop does not need to ship `panino-yjs-bundle.js`. |
 | **Local database & sync** | **`rusqlite` + statically linked `cr-sqlite`** (`SQLITE_EXTRA_INIT=core_init`) pinned to the exact commit used by `backend/api-service` and `ios/` | Native C/Rust SQLite performance, identical CRR wire semantics, and zero runtime shared-library loading pitfalls across distros/installers. |
 | **Repository layout** | Separate GitHub repo `kriscamilleri/panino-desktop` mounted as a git submodule at `desktop/` | Keeps Cargo/Rust history independent while pinning an exact tested revision from `panino`, mirroring `ios/`. Never imports `../shared/` directly. |
 | **Sign-up & OAuth flows** | System browser + ephemeral `127.0.0.1:<port>` loopback listener (with optional `panino://` custom URI scheme) | Keeps Cloudflare Turnstile and GitHub/AI OAuth working unmodified without embedding a browser auth sheet. |
-| **PDF export & print parity** | Server-side `POST /render-pdf` (Puppeteer) → native Save As dialog + OS PDF viewer; plus one-click **"Open Exact HTML Preview in Browser"** loopback escape hatch | Guarantees 100% Chromium-exact Print Styles, headers/footers, and exotic raw HTML/CSS output without bundling Chromium or `PDFKit`. |
-| **Credential storage** | `keyring` crate (Windows Credential Manager; Linux Secret Service / `libsecret`) with explicit headless fallback policy | Secure persistence for JWT + sliding `pns_…` refresh tokens across Windows and Linux desktop environments. |
-| **Packaging & distribution** | Linux **AppImage** + **Flatpak** (`.deb` optional); Windows **`.msi` (WiX)** / **NSIS** installer | Clean single-artifact distribution without distro library breakage. |
+| **PDF export & print parity** | **V1:** Server-side `POST /render-pdf` (Puppeteer) → native Save As dialog + OS PDF viewer; plus one-click **"Open Exact HTML Preview in Browser"** loopback escape hatch *(optional dynamic `pdfium-render` deferred post-V1)* | Guarantees 100% Chromium-exact Print Styles, headers/footers, and exotic raw HTML/CSS output while keeping binaries ~15 MB leaner and avoiding C++ PDFium MSVC linking friction. |
+| **Credential storage** | `keyring` crate (Windows Credential Manager; Linux Secret Service / `libsecret` / XDG Secret portal) with explicit headless fallback policy | Secure persistence for JWT + sliding `pns_…` refresh tokens across Windows, Snap (`password-manager-service`), and Flatpak (Secret portal). |
+| **Linux graphics baseline** | **Hardware Vulkan 1.1+** (Mesa RADV/ANV or NVIDIA proprietary) with diagnostic startup dialog + `PANINO_ALLOW_EMULATED_GPU=1` escape hatch for VMs/CI | GPUI requires hardware Vulkan for responsive 60–120 FPS rendering; software Vulkan (`lavapipe`/`llvmpipe`) degrades UX severely and should fail visibly unless explicitly opted into. |
+| **Packaging & distribution** | Linux **Flatpak** (`org.freedesktop.Platform`) + **Snap** (`core24`, strict confinement) — **no AppImage**; Windows **`.msi` (WiX)** / **NSIS** installer | Both Linux package formats must provide full host **hardware GPU/Vulkan acceleration** (Flatpak `--device=dri` + Freedesktop GL extensions; Snap `gpu-2404` / `mesa-2404` + `opengl` plug) without bundling conflicting Mesa/`libvulkan` libraries. |
 
 ---
 
@@ -60,8 +61,8 @@ This spec defines the architecture, repository layout, Preview engineering strat
 │    strip tiles + viewport paint)  │    cursors, 3-way merge, conflicts) │
 │  • PaninoNetProvider (ImageCache) │  • PaninoSharedJSRuntime (rquickjs) │
 │  • Hit-test links & checkboxes    │  • WebSocketClient (COLLAB-00 / 05) │
-│  • Line-accurate scroll sync      │  • DocumentIndex, Search, ImageCache│
-│                                   │  • ImportExportService, Addons API  │
+│  • Parley multi-root selection    │  • yrs (Utf16 Yjs) · ImageCache     │
+│  • Line-accurate scroll sync      │  • DocumentIndex, Search, Addons API│
 └───────────────────────────────────┴─────────────────────────────────────┘
 ```
 
@@ -84,9 +85,10 @@ Generalize [`scripts/build-ios-contract.mjs`](../../../scripts/build-ios-contrac
 | `schema-manifest.json` | Canonical CRR tables, client-local tables, indexes, `CONTENT_SCHEMA_VERSION`, `MINIMUM_CLIENT_SCHEMA_VERSION`, and `SPACE_ALLOWED_COLUMNS`. |
 | `client-bootstrap.sql` | Exact SQL statements to bootstrap a fresh personal or shared-space CR-SQLite database. |
 | `panino-shared-bundle.js` | Zero-DOM ES2022 IIFE bundle exposing `globalThis.PaninoShared` for `rquickjs`. |
-| `panino-yjs-bundle.js` | Bundled `yjs` matching `frontend/package.json` (used if Wave 0 selects QuickJS Yjs over `yrs`). |
 | `fixtures/document.{md,html}` | Golden rendering fixture verified by `cargo test` against `PaninoShared.markdownRender`. |
 | `contract-manifest.json` | SHA-256 digests of every artifact verified in CI via `--check`. |
+
+*(Note: `panino-yjs-bundle.js` remains part of the iOS contract, while Desktop uses native Rust `yrs` directly.)*
 
 One small additive hook in `shared/markdownRender.js`: accept an optional `{ sourceLines: true }` option on `createDocumentRenderer` / `renderDocumentHtml` that adds `data-source-line="<token.map[0]>"` to top-level rendered block elements (off by default so Web, PDF, and iOS output remain byte-identical).
 
@@ -114,10 +116,14 @@ Every known risk of hosting Blitz inside GPUI is addressed explicitly by design:
   4. Patch only the changed chunk nodes inside `BaseDocument` (or render a visible chunk window + buffer into Blitz), targeting **~10–25 ms total live rebuild** on a 2 MiB file.
 
 ### 4.3 Text Selection, Cursors & Copy-Paste
-- Translate GPUI pane-local mouse/wheel/keyboard events into `blitz_dom::UiEvent` (`PointerDown`, `PointerMove`, `PointerUp`, `Wheel`, `KeyDown`) and forward to `doc.handle_ui_event(...)` (leveraging Blitz's Parley selection, `::selection` highlights, and `user-select: none` on `.pagebreak-banner`).
-- Wire GPUI's `Copy` action (`Ctrl+C`) to extract selected text from `BaseDocument` into GPUI's clipboard.
+- Translate GPUI pane-local mouse/wheel/keyboard events into `blitz_dom::UiEvent` (`PointerDown`, `PointerMove`, `PointerUp`, `Wheel`, `KeyDown`) and forward to `doc.handle_ui_event(...)` (leveraging Blitz's `user-select: none` on `.pagebreak-banner` and hit-testing).
+- **Custom Parley multi-root range selector (planned upfront):** Because Blitz's built-in arbitrary cross-block DOM selection is still maturing upstream (and GPUI already owns the OS clipboard cleanly on both Windows and Linux, avoiding Blitz shell clipboard issues), `panino-preview-blitz` implements a dedicated ~200-LOC multi-block range selector over `BaseDocument`'s ordered Parley inline layout roots:
+  - Tracks `anchor (node_id, offset)` → `focus (node_id, offset)` in document order across headings, paragraphs, lists, code blocks, and table cells.
+  - Paints selection highlight quads directly from Parley's `Selection::geometry()`.
+  - Extracts and joins selected text slices on GPUI's `Copy` action (`Ctrl+C`), writing directly via GPUI's clipboard (`cx.write_to_clipboard(...)`).
+  - Pairs with right-click context actions (**Copy Code Block**, **Copy Section**, **Copy Plain Text**, **Copy HTML**).
+  - *(Can be deleted later if upstream Blitz reaches full multi-block selection parity.)*
 - On `PointerMove`, call `doc.hit(x, y)` to switch GPUI's cursor dynamically between `PointingHand` (links/checkboxes), `IBeam` (text), and `Arrow`.
-- **Wave 0 fallback:** If Blitz's built-in multi-block drag selection across `<h1>` → `<p>` → `<li>` → `<td>` has rough edges, add a deterministic ~200-LOC Parley multi-root range selector over `BaseDocument`'s ordered inline layout roots (painting highlight quads from Parley's `Selection::geometry()` and joining text slices on `Ctrl+C`), plus right-click context actions (**Copy Code Block**, **Copy Section**, **Copy Plain Text / HTML**).
 
 ### 4.4 Tables, Offline Bearer Images, Fonts & Interactive Elements
 - **Tables (GFM & Odoo Sales Order blocks):** Wrap every rendered `<table>` in `<div class="pn-table-wrap" style="overflow-x: auto;">` during preview sanitization so wide tables scroll horizontally rather than crushing columns. Validate `DEFAULT_PREVIEW_STYLES` and `odooSaleOrderBlock.js` tables against Blitz's Taffy table emulation in Wave 0 and add minimal Blitz-only CSS fallbacks if needed.
@@ -166,7 +172,8 @@ Nearly every backend endpoint required for Desktop parity already exists (includ
   - Scaffold the 3-crate Cargo workspace (`panino-core`, `panino-preview-blitz`, `panino-desktop`) and GitHub Actions CI matrix (`ubuntu-latest` + `windows-latest`).
   - Compile & statically link `cr-sqlite` (`SQLITE_EXTRA_INIT=core_init`) into `rusqlite` on Linux and Windows MSVC and pass an automated pull/push sync round-trip against a local Panino backend.
   - Validate `rquickjs` (`quickjs-ng`) executing `panino-shared-bundle.js` against the golden `fixtures/document.{md,html}` and benchmark incremental chunking on a 2 MiB Markdown document.
-  - Validate `panino-preview-blitz` rendering Panino's golden document + `DEFAULT_PREVIEW_STYLES` (Light & Dark) + an Odoo Sales Order table inside a minimal GPUI split window on Linux and Windows—verifying multi-block text selection, 2× HiDPI scroll frame time, and flat VRAM under `window.drop_image(...)`.
+  - Validate **`yrs`** (`OffsetKind::Utf16`, 32-bit client IDs, `merge_updates_v1`) wire round-trip compatibility directly against the backend's Node `yjs@13.6.32` live session tests (including emoji surrogate pairs and remote cursor offsets).
+  - Validate `panino-preview-blitz` rendering Panino's golden document + `DEFAULT_PREVIEW_STYLES` (Light & Dark) + an Odoo Sales Order table inside a minimal GPUI split window on Linux and Windows—verifying our Parley multi-root text selection, 2× HiDPI scroll frame time, and flat VRAM under `window.drop_image(...)`.
 
 ### Wave 1 — `panino-core` (Headless Rust Core)
 - Auth & `keyring` token storage (`login`, `refresh`, `logout`, `logout-all`, `me`, `me/password`, `forgot-password`, `reset-password`, `DELETE /me`, offline stay-signed-in, 401 refresh retry).
@@ -190,14 +197,19 @@ Nearly every backend endpoint required for Desktop parity already exists (includ
 
 ### Wave 4 — Shared Spaces, Live Yjs Collaboration & Server-Backed Add-ons
 - **Shared Spaces:** Full CRUD, members, invitations (create/resend/revoke/accept via deep link or inbox), ownership transfer, leave/remove locally, cross-DB copy/move transfers with destination folder picker and Recoverable Transfers banner.
-- **Live Yjs Sessions (`COLLAB-05`):** Wire-identical Yjs collaboration (`yrs` or `rquickjs` `panino-yjs-bundle.js`), ordered `seq` batching, `resendPending` on reconnect, remote carets & selection highlights in the GPUI editor, participant avatar stack, and live conflict resolution.
+- **Live Yjs Sessions (`COLLAB-05`):** Wire-identical Yjs collaboration via native Rust **`yrs`** (`OffsetKind::Utf16`, 32-bit client IDs, origin-scoped `yrs::UndoManager`), ordered `seq` batching, `yrs::merge_updates_v1` coalesced `resendPending` on reconnect, remote carets & selection highlights in the GPUI editor, participant avatar stack, and live conflict resolution.
 - **Server-Backed Add-ons (`ai`, `github`, `odoo`):** Modular Settings toggles & cards, AI MCP setup / API keys / OAuth consent, GitHub loopback OAuth / repo picker / live backup progress, and Odoo connection / Send to Odoo / Sales Order blocks & layouts / Space Knowledge syncs / Overview & batch resend.
 
 ### Wave 5 — OS Integrations, Packaging & Release
 - Custom `panino://` URI protocol registration (Linux `.desktop` / Windows Registry) and `.md` file association.
 - Optional system tray icon and global Quick Capture hotkey.
+- Startup Vulkan hardware-adapter check on Linux with a clear user-facing diagnostic dialog when only software Vulkan (`lavapipe`/`llvmpipe`) is present, plus `PANINO_ALLOW_EMULATED_GPU=1` override for VMs/CI.
 - Automated `#[gpui::test]` headless UI test suite + Blitz visual PNG regression checks in CI.
-- Signed/reproducible installers via GitHub Actions: Linux **AppImage** & **Flatpak**; Windows **`.msi` (WiX)** / **NSIS**.
+- Signed/reproducible installers via GitHub Actions:
+  - **Linux Flatpak** (`org.freedesktop.Platform` 24.08+): hardware Vulkan GPU acceleration via `--device=dri`, `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc`, `--share=network`, and XDG Desktop Portals (file chooser, URI open, Secret portal); must **not** bundle `libvulkan` or Mesa (rely on Freedesktop GL/NVIDIA runtime extensions).
+  - **Linux Snap** (`base: core24`, `confinement: strict`): hardware Vulkan GPU acceleration via the `gpu-2404` content interface (`default-provider: mesa-2404` / Snapcraft `gpu-2404` extension so `VK_ICD_FILENAMES`, `VK_LAYER_PATH`, and `LD_LIBRARY_PATH` map to host/provider Mesa & NVIDIA drivers) + `opengl`, `wayland`, `x11`, `desktop`, `desktop-legacy`, `network`, and `password-manager-service` plugs; must **not** bundle conflicting `libvulkan1`, `libgl1`, or Mesa packages in `stage-packages`.
+  - **Windows** `.msi` (WiX) / NSIS installer (DX11 + DirectWrite hardware acceleration).
+  - *(No AppImage target.)*
 
 ---
 
@@ -214,11 +226,17 @@ Before shipping each wave, verify:
    - Incremental Blitz live Preview rebuild on a **2 MiB** document: **< 40 ms** (zero UI thread blocking)
    - Continuous Preview scrolling at 2× HiDPI: flat VRAM/RAM (no `RenderImage` leak)
 
+4. **Linux GPU hardware-acceleration verification (Flatpak & Snap):**
+   - Verify on real Intel/AMD Mesa and NVIDIA hosts (both Wayland and X11) that GPUI selects a **hardware Vulkan adapter** (not `lavapipe`/`llvmpipe`) inside both the installed **Flatpak** (`flatpak run ...`) and strict-confined **Snap** (`snap connections` confirming `gpu-2404` → `mesa-2404:gpu-2404` and `opengl`, audited with `graphics-test-tools`).
+   - Verify that launching in a software-only VM displays the diagnostic dialog and launches cleanly when `PANINO_ALLOW_EMULATED_GPU=1` is set.
+
 ---
 
-## 9) Open Decisions to Confirm During Wave 0
+## 9) Resolved Technical Decisions (Post-Investigation)
 
-1. **`yrs` vs. `panino-yjs-bundle.js` in `rquickjs`:** Verify `yrs` wire compatibility against the Panino backend's `COLLAB-05` WebSocket integration tests; if any encoding edge case differs, fall back to `panino-yjs-bundle.js` in `rquickjs` (identical to iOS).
-2. **Blitz multi-block text selection:** Confirm whether Blitz's built-in selection handles cross-block drags cleanly or whether to enable the custom ~200-LOC Parley multi-root selector in `panino-preview-blitz`.
-3. **In-app PDF preview:** Confirm whether delegating exported PDFs to the OS viewer + Save dialog is sufficient for V1, or whether to add an optional `pdfium-render` preview modal in Wave 5.
-4. **Linux graphics baseline:** Confirm minimum Vulkan requirement (Mesa/NVIDIA/Intel) and whether to document/detect `lavapipe` software Vulkan fallback on headless/VM Linux systems.
+All initial open questions from the first draft have been investigated and locked into the spec above:
+
+1. **Yjs runtime (`COLLAB-05`) → Native Rust `yrs`:** Panino's live sessions use a single `Y.Text("content")` with V1 binary updates and UTF-16 JSON cursor offsets. `yrs` with `OffsetKind::Utf16`, 32-bit client IDs, `yrs::merge_updates_v1`, and origin-scoped `yrs::UndoManager` provides full wire parity with `yjs@13.6.32` without shipping `panino-yjs-bundle.js`.
+2. **Blitz multi-block text selection → Dedicated Parley multi-root selector:** Planned upfront (~200 LOC in `panino-preview-blitz`) wired to GPUI's clipboard, rather than depending on Blitz's still-maturing upstream cross-block selection or shell clipboard.
+3. **PDF preview → OS PDF viewer + Save As for V1:** Avoids ~10–15 MB C++ PDFium bundling and Windows MSVC static-linking friction; dynamically linked `pdfium-render` remains a clean post-V1 option if users request an in-app PDF viewer.
+4. **Linux GPU baseline & packaging → Hardware Vulkan 1.1+ via Flatpak and Snap (no AppImage):** Both Flatpak (`--device=dri` + Freedesktop GL extensions) and strict Snap (`core24` + `gpu-2404`/`mesa-2404` + `opengl` plug) are configured for full hardware GPU/Vulkan acceleration without bundling conflicting host Mesa/`libvulkan` libraries, with a diagnostic prompt + `PANINO_ALLOW_EMULATED_GPU=1` escape hatch for software-rendered VMs.
