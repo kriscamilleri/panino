@@ -1,9 +1,9 @@
 # Native Desktop App (Panino for Windows & Linux) — Architecture & Wave Plan
 
 > Local-first native Windows & Linux desktop client for Panino built with Rust, GPUI, `gpui-component`, Blitz, QuickJS-NG (`rquickjs`), `yrs`, and statically linked CR-SQLite over the versioned `shared/` contract.
-> Status: active (Wave 0A in progress)
+> Status: active (Wave 0A complete; Wave 0B in progress)
 > Created: 2026-12-27
-> Last updated: 2026-12-27 — Promoted to active; starting Wave 0A (contracts + backend/web prerequisites)
+> Last updated: 2026-12-27 — Wave 0A passed SA-Verifier; starting Gate 0.0 & Wave 0B spikes
 > Related specs: [`ios-native-app.md`](../active/ios-native-app.md), [`ios-web-parity.md`](../active/ios-web-parity.md), [`workspace-layouts.md`](../proposed/workspace-layouts.md)
 
 ---

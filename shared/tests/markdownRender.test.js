@@ -84,6 +84,79 @@ describe('the shared Document renderer', () => {
     });
 });
 
+describe('sourceLines option', () => {
+    const sample = [
+        '# Heading One',
+        '',
+        'A paragraph.',
+        '',
+        '- Bullet one',
+        '- Bullet two',
+        '',
+        '1. Ordered one',
+        '2. Ordered two',
+        '',
+        '> Quoted line',
+        '',
+        '| Col |',
+        '| --- |',
+        '| Val |',
+        '',
+        '```js',
+        'const x = 1;',
+        '```',
+        '',
+        '```',
+        'plain fence',
+        '```',
+        '',
+        '    indented code',
+        '',
+        '---',
+    ].join('\n');
+
+    it('emits zero data-source-line attributes by default', () => {
+        const html = renderDocumentHtml(sample);
+        expect(html).not.toContain('data-source-line');
+        expect(renderDocumentHtml(applyDocumentVariables(FIXTURE_MARKDOWN, FIXTURE_VARIABLES))).toBe(FIXTURE_HTML);
+    });
+
+    it('annotates top-level block elements with 0-based source line numbers when sourceLines is true', () => {
+        const html = renderDocumentHtml(sample, { sourceLines: true });
+        expect(html).toContain('<h1 id="pn-heading-one" data-source-line="0">Heading One</h1>');
+        expect(html).toContain('<p data-source-line="2">A paragraph.</p>');
+        expect(html).toContain('<ul data-source-line="4">');
+        expect(html).toContain('<ol data-source-line="7">');
+        expect(html).toContain('<blockquote data-source-line="10">');
+        expect(html).toContain('<table data-source-line="12">');
+        expect(html).toContain('<pre data-source-line="16"><code class="language-js">const x = 1;\n</code></pre>');
+        expect(html).toContain('<pre data-source-line="20"><code>plain fence\n</code></pre>');
+        expect(html).toContain('<pre data-source-line="24"><code>indented code\n</code></pre>');
+        expect(html).toContain('<hr data-source-line="26">');
+
+        // Nested elements must not receive data-source-line.
+        expect(html).not.toMatch(/<li[^>]*data-source-line/);
+        expect(html).not.toMatch(/<code[^>]*data-source-line/);
+        expect(html).not.toMatch(/<tr[^>]*data-source-line/);
+        expect(html).not.toMatch(/<td[^>]*data-source-line/);
+        expect(html).toContain('<blockquote data-source-line="10">\n<p>Quoted line</p>\n</blockquote>');
+    });
+
+    it('composes cleanly with applyStyleMap and keeps fence token attrs idempotent', async () => {
+        const { applyStyleMap } = await import('../styledRenderer.js');
+        const md = applyStyleMap(createDocumentRenderer({ sourceLines: true }), {
+            h1: 'color: red',
+            pre: 'background: #eee',
+        });
+        const tokens = md.parse('# Title\n\n```js\n1\n```\n', {});
+        const first = md.renderer.render(tokens, md.options, {});
+        const second = md.renderer.render(tokens, md.options, {});
+        expect(first).toBe(second);
+        expect(first).toContain('<h1 id="pn-title" data-source-line="0" style="color: red">Title</h1>');
+        expect(first).toContain('<pre data-source-line="2"><code style="background: #eee" class="language-js">1\n</code></pre>');
+    });
+});
+
 describe('the shared styled renderer and PDF request', () => {
     it('puts the style map on elements and opens external links in a new tab', async () => {
         const { applyStyleMap } = await import('../styledRenderer.js');

@@ -123,6 +123,20 @@
                     @click="decide(false)"
                 >Cancel</BaseButton>
             </div>
+
+            <div
+                v-if="desktopAuthorizeUrl"
+                class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 pt-4"
+            >
+                <p class="pn-help">Using Panino Desktop?</p>
+                <BaseButton
+                    as="a"
+                    :href="desktopAuthorizeUrl"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="ai-authorize-open-desktop"
+                >Approve in Panino Desktop</BaseButton>
+            </div>
         </form>
     </div>
 </template>
@@ -158,6 +172,11 @@ const approved = ref(false);
 const form = reactive({ access: 'read', spaceAccess: 'all' });
 
 const requestId = computed(() => (typeof props.query.request === 'string' ? props.query.request : ''));
+const desktopAuthorizeUrl = computed(() => (
+    requestId.value
+        ? `panino://addons/ai/authorize?request=${encodeURIComponent(requestId.value)}`
+        : ''
+));
 const leavingMessage = computed(() => (approved.value
     ? `Connected. Returning to ${request.value?.redirectHost || 'the app'}…`
     : `Cancelled. Returning to ${request.value?.redirectHost || 'the app'}…`));

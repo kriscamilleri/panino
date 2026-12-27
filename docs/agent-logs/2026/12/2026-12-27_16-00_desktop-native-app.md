@@ -2,7 +2,7 @@
 
 - **Agent:** Antigravity (Lead Coordinator + Parallel Subagents + Read-Only `SA-Verifier`)
 - **Start:** 2026-12-27 16:00
-- **Status:** In progress (Wave 0A)
+- **Status:** In progress (Wave 0A complete; Gate 0.0 & Wave 0B in progress)
 - **Branch:** `feature/desktop-native-app` (worktree `.worktrees/desktop-native-app`, branched from `develop` `39fcc89` + merged committed `feature/persistent-sessions` `7b67d32` without disturbing uncommitted work in the main checkout)
 - **Spec:** [`docs/specs/active/desktop-native-app.md`](../../../specs/active/desktop-native-app.md)
 
@@ -15,7 +15,7 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - [x] Inspected `git status` and environment (`rustc 1.92.0`, `cargo 1.92.0`, `node v22.17.1`, `gcc`, `cmake`, `flatpak`, `gh`, Intel `xe` GPU + `libvulkan_intel.so`, Wayland `wayland-0` + XWayland `:1`).
 - [x] Created clean git worktree `.worktrees/desktop-native-app` on `feature/desktop-native-app` off `develop` (`39fcc89`) and merged committed `feature/persistent-sessions` (`7b67d32`) cleanly with zero conflicts; left parent checkout untouched.
 - [x] Moved `docs/specs/proposed/desktop-native-app.md` → `docs/specs/active/desktop-native-app.md` and initialized `ios/` submodule.
-- [ ] Wave 0A (`panino`): Generalized native contract builder, backward-compatible `shared/` hooks, §6 backend/web prerequisites + tests.
+- [x] Wave 0A (`panino`): Generalized native contract builder (`scripts/build-native-contract.mjs`, `desktop:contract` / `desktop:contract:check`), backward-compatible `shared/` hooks (`sourceLines`, `env.externalHeadingSlugs` / `env.headingSlugStartCounts`, `Intl.Collator` fallback), §6 backend/web prerequisites (GitHub desktop loopback OAuth, `GET /auth/config` + PKCE `POST /auth/desktop-handoff` / `desktop-complete` + `SignupForm.vue`, AI consent "Approve in Panino Desktop" link). Passed `SA-Verifier Wave 0A`.
 - [ ] Gate 0.0 & Wave 0B (`desktop/`): Create `kriscamilleri/panino-desktop` private repo & submodule, 4-crate workspace skeleton, and 4 technical de-risking spikes + Gate 0.Verify.
 - [ ] Wave 1 (`panino-core`): Complete headless core + Gate 1.Verify.
 - [ ] Wave 2 (`panino-desktop` Alpha): Shell, Workspace Layouts, Library Sidebar, Editor, Blitz Preview + Gate 2.Verify (incl. Layer 3 Light & Dark screenshots).
@@ -25,11 +25,20 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 
 ## Changes Made
 
-*(Updated at each wave gate.)*
+### Wave 0A (`panino`)
+- Generalized `scripts/build-ios-contract.mjs` → `scripts/build-native-contract.mjs` supporting `--target ios|desktop` (`desktop:contract` / `desktop:contract:check`, keeping `ios:contract` aliases), emitting 6 Desktop contract files without `panino-yjs-bundle.js`.
+- Added backward-compatible `shared/` hooks: `{ sourceLines: true }` in `shared/markdownRender.js`, `env.externalHeadingSlugs` / `env.headingSlugStartCounts` in `shared/documentOutline.js`, and `Intl.Collator` fallback in `shared/propertyFilter.js`.
+- Implemented §6 backend/web prerequisites: validated integer `loopbackPort` desktop OAuth in `backend/api-service/addons/github/`, public `GET /auth/config` + PKCE `POST /auth/desktop-handoff` / `POST /auth/desktop-complete` in `backend/api-service/{signup,auth}.js`, desktop PKCE signup redirect in `frontend/src/components/SignupForm.vue`, and "Approve in Panino Desktop" link in `frontend/src/addons/ai/components/AuthorizePage.vue`.
+- Ignored `ios/**`, `desktop/**`, and `.worktrees/**` in `eslint.config.mjs`.
 
 ## Tests & Benchmarks
 
-*(Updated at each wave gate.)*
+### Wave 0A (`SA-Verifier` PASS)
+- `npm run lint`: **PASS** (0 errors, 0 warnings)
+- `npm run test:shared`: **PASS** (18 files, 235/235 tests)
+- `npm test --prefix frontend`: **PASS** (127 files, 1482/1482 tests)
+- `backend/api-service` Wave 0A targeted unit + integration suite (6 files): **PASS** (59/59 tests)
+- `npm run desktop:contract:check`: **PASS** (6 files verified)
 
 ## Verified Screenshots (Layer 3)
 

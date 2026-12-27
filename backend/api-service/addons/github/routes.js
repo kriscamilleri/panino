@@ -13,6 +13,7 @@ import {
   GITHUB_API_URL,
   GITHUB_API_VERSION,
   GITHUB_OAUTH_URL,
+  buildDesktopRedirect,
   buildFrontendRedirect,
   buildGithubCallbackUrl,
   buildIosRedirect,
@@ -31,6 +32,7 @@ import {
   getGithubClientSecret,
   isBackupRunning,
   isGithubOauthConfigured,
+  isValidLoopbackPort,
   listGithubRepos,
   parkPendingConnection,
   saveBackupConfig,
@@ -43,10 +45,13 @@ export const githubRoutes = express.Router();
 export const githubPublicRoutes = express.Router();
 
 /** Where the browser comes back to: Settings, where the add-on's card finishes the connection. */
-function returnTo(req, res, result, extra = {}, { platform = 'web' } = {}) {
+function returnTo(req, res, result, extra = {}, { platform = 'web', loopbackPort = null } = {}) {
   const params = { addon: ADDON_ID, addonResult: result, ...extra };
   if (platform === 'ios') {
     return res.redirect(buildIosRedirect(params));
+  }
+  if (platform === 'desktop') {
+    return res.redirect(buildDesktopRedirect(params, loopbackPort));
   }
   return res.redirect(buildFrontendRedirect(req, params));
 }
@@ -67,11 +72,12 @@ githubPublicRoutes.get('/callback', (req, res) => {
     }
   }
   const platform = parsedState?.platform || 'web';
+  const loopbackPort = parsedState?.loopbackPort ?? null;
 
   if (error) {
     return returnTo(req, res, 'error', {
       addonMessage: OAUTH_ERROR_MESSAGES[String(error)] || 'GitHub did not finish the connection. Try again.',
-    }, { platform });
+    }, { platform, loopbackPort });
   }
 
   if (!parsedState) {
@@ -80,16 +86,16 @@ githubPublicRoutes.get('/callback', (req, res) => {
   const { userId } = parsedState;
   // The state proves who started the connection; the switch may have changed since.
   if (!isAddonEnabled(userId, ADDON_ID)) {
-    return returnTo(req, res, 'error', { addonMessage: 'Turn on GitHub backup in Settings → Add-ons first.' }, { platform });
+    return returnTo(req, res, 'error', { addonMessage: 'Turn on GitHub backup in Settings → Add-ons first.' }, { platform, loopbackPort });
   }
   if (!code) {
-    return returnTo(req, res, 'error', { addonMessage: 'GitHub did not finish the connection. Try again.' }, { platform });
+    return returnTo(req, res, 'error', { addonMessage: 'GitHub did not finish the connection. Try again.' }, { platform, loopbackPort });
   }
 
   // Nothing is stored yet: the signed-in app completes it (POST /complete), so a link
   // started from someone else's account cannot attach this browser's GitHub to it.
   const handle = parkPendingConnection({ userId, code: String(code), redirectUri: buildGithubCallbackUrl(req) });
-  return returnTo(req, res, 'pending', { handle }, { platform });
+  return returnTo(req, res, 'pending', { handle }, { platform, loopbackPort });
 });
 
 githubRoutes.post('/complete', async (req, res) => {
@@ -149,12 +155,21 @@ githubRoutes.post('/connect', (req, res) => {
     return res.status(503).json({ error: 'GitHub OAuth is not configured on the server' });
   }
 
-  const platform = req.body?.platform === 'ios' ? 'ios' : 'web';
+  const rawPlatform = req.body?.platform;
+  const platform = rawPlatform === 'ios' || rawPlatform === 'desktop' ? rawPlatform : 'web';
+  let loopbackPort = null;
+  if (platform === 'desktop' && req.body?.loopbackPort !== undefined && req.body?.loopbackPort !== null) {
+    if (!isValidLoopbackPort(req.body.loopbackPort)) {
+      return res.status(400).json({ error: 'loopbackPort must be an integer between 1024 and 65535' });
+    }
+    loopbackPort = req.body.loopbackPort;
+  }
+
   const authorizeUrl = new URL(`${GITHUB_OAUTH_URL}/authorize`);
   authorizeUrl.searchParams.set('client_id', getGithubClientId());
   authorizeUrl.searchParams.set('redirect_uri', buildGithubCallbackUrl(req));
   authorizeUrl.searchParams.set('scope', 'repo');
-  authorizeUrl.searchParams.set('state', createOauthState(req.user.user_id, { platform }));
+  authorizeUrl.searchParams.set('state', createOauthState(req.user.user_id, { platform, loopbackPort }));
   authorizeUrl.searchParams.set('allow_signup', 'true');
 
   res.json({ authorizeUrl: authorizeUrl.toString() });

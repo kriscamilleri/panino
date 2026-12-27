@@ -62,11 +62,40 @@ export function isValidSlug(slug) {
 /**
  * Hands out unique slugs in Document order, the way github-slugger does: the second
  * "Overview" is `overview-1`, the third `overview-2`.
+ *
+ * `occurrences` stores each previously emitted slug mapped to its 0-based duplicate
+ * counter (`0` when emitted once, so the next duplicate gets `-1`; `1` when `<slug>`
+ * and `<slug>-1` were emitted, so the next duplicate gets `-2`, etc.). Chunked
+ * renderers can seed a new `Slugger` with a prior chunk's `occurrences` snapshot via
+ * the constructor or `seed(counts)` so cross-chunk duplicate headings match single-pass
+ * rendering identically.
  */
 export class Slugger {
-    constructor() {
+    /**
+     * @param {Map<string, number>|Object<string, number>|null} [initialOccurrences]
+     */
+    constructor(initialOccurrences = null) {
         /** @type {Map<string, number>} */
         this.occurrences = new Map();
+        if (initialOccurrences) this.seed(initialOccurrences);
+    }
+
+    /**
+     * Seed `occurrences` from a Map or plain object mapping previously seen slugs
+     * to their 0-based duplicate counter (`0` = seen once, `1` = seen twice, etc.).
+     *
+     * @param {Map<string, number>|Object<string, number>|null|undefined} counts
+     * @returns {this}
+     */
+    seed(counts) {
+        if (!counts || typeof counts !== 'object') return this;
+        const entries = counts instanceof Map ? counts.entries() : Object.entries(counts);
+        for (const [slug, count] of entries) {
+            if (typeof slug !== 'string' || !slug) continue;
+            if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) continue;
+            this.occurrences.set(slug, count);
+        }
+        return this;
     }
 
     /**
@@ -166,11 +195,21 @@ export function decodeFragment(fragment) {
 /**
  * The core rule: slugs, ids and `env.outline`, then in-Document fragment links.
  *
+ * Optional chunked-rendering hooks on `state.env`:
+ * - `env.headingSlugStartCounts` (`Map<string, number>` or `{ [slug]: number }`):
+ *   seeds `Slugger.occurrences` (0-based counters: `0` means seen once before this
+ *   chunk) so duplicate headings across chunks keep single-pass numbering.
+ * - `env.externalHeadingSlugs` (`Set<string>` or `string[]`):
+ *   unioned with this chunk's local heading slugs when rewriting `[label](#slug)`
+ *   links and populating `env.headingSlugs` (read by `documentLinks` for
+ *   `panino:doc/<ownId>#slug`).
+ *
  * @param {object} state markdown-it core state
  */
 function headingAnchorsRule(state) {
+    const env = state.env && typeof state.env === 'object' ? state.env : null;
     const tokens = state.tokens;
-    const slugger = new Slugger();
+    const slugger = new Slugger(env?.headingSlugStartCounts);
     /** @type {OutlineHeading[]} */
     const outline = [];
     for (let i = 0; i < tokens.length; i += 1) {
@@ -193,8 +232,13 @@ function headingAnchorsRule(state) {
         });
     }
 
-    const env = state.env && typeof state.env === 'object' ? state.env : null;
     const slugs = new Set(outline.map((heading) => heading.slug));
+    const external = env?.externalHeadingSlugs;
+    if (external instanceof Set || Array.isArray(external)) {
+        for (const slug of external) {
+            if (typeof slug === 'string' && slug) slugs.add(slug);
+        }
+    }
     if (env) {
         env.outline = outline;
         env.headingSlugs = slugs;

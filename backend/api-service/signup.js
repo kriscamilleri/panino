@@ -9,18 +9,30 @@ import { normalizeAccountEmail } from './accountEmail.js';
 import { createSession } from './sessions.js';
 
 export const signupRoutes = express.Router();
-const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY || '';
+
+function getTurnstileSecretKey() {
+    return (process.env.TURNSTILE_SECRET_KEY || '').trim();
+}
 
 async function verifyTurnstile(token) {
-    if (!TURNSTILE_SECRET_KEY) return true; // Skip if no key
+    const secretKey = getTurnstileSecretKey();
+    if (!secretKey) return true; // Skip if no key
     const verifyURL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
     const formData = new URLSearchParams();
-    formData.append('secret', TURNSTILE_SECRET_KEY);
+    formData.append('secret', secretKey);
     formData.append('response', token);
     const res = await fetch(verifyURL, { method: 'POST', body: formData });
     const data = await res.json();
     return data.success;
 }
+
+// GET /auth/config - Public auth capabilities for native clients
+signupRoutes.get('/auth/config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+        turnstileRequired: Boolean(getTurnstileSecretKey()),
+    });
+});
 
 // POST /signup
 signupRoutes.post('/signup', async (req, res) => {

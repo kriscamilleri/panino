@@ -206,7 +206,16 @@ function compare(a, b) {
     if (NUMBER.test(a) && NUMBER.test(b)) return Number(a) - Number(b);
     const times = compareTimes(a, b);
     if (times !== null) return times;
-    return a.localeCompare(b, undefined, { sensitivity: 'base' });
+    if (typeof Intl !== 'undefined' && typeof Intl.Collator === 'function') {
+        try {
+            return a.localeCompare(b, undefined, { sensitivity: 'base' });
+        } catch {
+            // Fall back to simple case-insensitive comparison when Intl/localeCompare fails.
+        }
+    }
+    const la = a.toLowerCase();
+    const lb = b.toLowerCase();
+    return la < lb ? -1 : la > lb ? 1 : 0;
 }
 
 /**

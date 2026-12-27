@@ -98,6 +98,59 @@ export function applyDocumentVariables(markdown, { globals, now = new Date(), fo
 }
 
 /**
+ * Annotate top-level (`level === 0`) block elements with `data-source-line="<line>"`
+ * using markdown-it's 0-based `token.map[0]`. Installed only when `{ sourceLines: true }`
+ * is passed so default output stays byte-identical for Web, PDF, and iOS.
+ *
+ * @param {object} state markdown-it core state
+ */
+function sourceLinesRule(state) {
+    for (const token of state.tokens) {
+        if (token.level !== 0 || token.hidden) continue;
+        if (!Array.isArray(token.map) || typeof token.map[0] !== 'number') continue;
+        if (token.nesting === 1 || token.type === 'fence' || token.type === 'code_block' || token.type === 'hr') {
+            token.attrSet('data-source-line', String(token.map[0]));
+        }
+    }
+}
+
+/**
+ * MarkdownIt plugin emitting `data-source-line` on top-level rendered block elements.
+ * For fenced code blocks, markdown-it's default `fence` renderer places token attributes
+ * on `<code>` rather than `<pre>`, so we intercept `fence` to place `data-source-line`
+ * on the outer `<pre>` instead.
+ *
+ * @param {import('markdown-it')} md
+ */
+function sourceLinesPlugin(md) {
+    md.core.ruler.after('pn_document_links', 'pn_source_lines', sourceLinesRule);
+    const originalFence = md.renderer.rules.fence
+        || ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options));
+    md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+        const token = tokens[idx];
+        const line = token.attrGet('data-source-line');
+        if (line === null) {
+            return originalFence(tokens, idx, options, env, self);
+        }
+        const savedAttrs = token.attrs;
+        token.attrs = savedAttrs.filter(([name]) => name !== 'data-source-line');
+        let html;
+        try {
+            html = originalFence(tokens, idx, options, env, self);
+        } finally {
+            token.attrs = savedAttrs;
+        }
+        if (html.startsWith('<pre>')) {
+            return `<pre data-source-line="${line}">${html.slice(5)}`;
+        }
+        if (html.startsWith('<pre ')) {
+            return `<pre data-source-line="${line}" ${html.slice(5)}`;
+        }
+        return html;
+    };
+}
+
+/**
  * A fresh MarkdownIt the way Panino configures it. Callers may add renderer
  * rules (the Preview adds its inline styles) without affecting anyone else.
  *
@@ -107,25 +160,28 @@ export function applyDocumentVariables(markdown, { globals, now = new Date(), fo
  * (docs/specs/active/editor-toc-and-internal-links.md §5, §6.3):
  * `'app'` for the Preview, `'pdf'` for PDFs, `'text'` (the default) for anything
  * else. Pass `{ documentId, resolvedDocumentIds }` in the render env where it matters.
+ * Pass `{ sourceLines: true }` to emit `data-source-line` on top-level block elements.
  *
- * @param {{ documentLinks?: 'app'|'pdf'|'text' }} [options]
+ * @param {{ documentLinks?: 'app'|'pdf'|'text', sourceLines?: boolean }} [options]
  * @returns {MarkdownIt}
  */
-export function createDocumentRenderer({ documentLinks = 'text' } = {}) {
-    return new MarkdownIt({ html: true, linkify: true, typographer: true })
+export function createDocumentRenderer({ documentLinks = 'text', sourceLines = false } = {}) {
+    const md = new MarkdownIt({ html: true, linkify: true, typographer: true })
         .use(markdownItTaskLists)
         .use(tocWrapper)
         .use(headingAnchors)
         .use(documentLinksPlugin, { mode: documentLinks });
+    if (sourceLines) md.use(sourceLinesPlugin);
+    return md;
 }
 
 /**
  * Render Markdown (variables already applied) to unstyled, unsanitized HTML.
  *
  * @param {string} markdown
- * @param {{ documentLinks?: 'app'|'pdf'|'text', env?: object }} [options]
+ * @param {{ documentLinks?: 'app'|'pdf'|'text', sourceLines?: boolean, env?: object }} [options]
  * @returns {string}
  */
-export function renderDocumentHtml(markdown, { documentLinks = 'text', env = {} } = {}) {
-    return createDocumentRenderer({ documentLinks }).render(String(markdown ?? ''), env);
+export function renderDocumentHtml(markdown, { documentLinks = 'text', sourceLines = false, env = {} } = {}) {
+    return createDocumentRenderer({ documentLinks, sourceLines }).render(String(markdown ?? ''), env);
 }

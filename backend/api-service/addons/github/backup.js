@@ -743,6 +743,10 @@ export function takePendingConnection(handle) {
   return entry.expiresAt > Date.now() ? entry : null;
 }
 
+export function isValidLoopbackPort(port) {
+  return typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65535;
+}
+
 export function buildIosRedirect(params = {}) {
   const query = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => {
@@ -754,9 +758,30 @@ export function buildIosRedirect(params = {}) {
   return `panino://addons/${ADDON_ID}/return${suffix ? `?${suffix}` : ''}`;
 }
 
-export function createOauthState(userId, { platform = 'web' } = {}) {
-  const normalizedPlatform = platform === 'ios' ? 'ios' : 'web';
-  return jwt.sign({ purpose: 'github-backup', userId, platform: normalizedPlatform }, JWT_SECRET, { expiresIn: '10m' });
+export function buildDesktopRedirect(params = {}, loopbackPort = null) {
+  if (!isValidLoopbackPort(loopbackPort)) {
+    return buildIosRedirect(params);
+  }
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      query.set(key, String(value));
+    }
+  });
+  const suffix = query.toString();
+  return `http://127.0.0.1:${loopbackPort}/addons/${ADDON_ID}/return${suffix ? `?${suffix}` : ''}`;
+}
+
+export function createOauthState(userId, { platform = 'web', loopbackPort = null } = {}) {
+  const normalizedPlatform = platform === 'ios' || platform === 'desktop' ? platform : 'web';
+  const claims = { purpose: 'github-backup', userId, platform: normalizedPlatform };
+  if (normalizedPlatform === 'desktop' && loopbackPort !== undefined && loopbackPort !== null) {
+    if (!isValidLoopbackPort(loopbackPort)) {
+      throw userFacingError('loopbackPort must be an integer between 1024 and 65535');
+    }
+    claims.loopbackPort = loopbackPort;
+  }
+  return jwt.sign(claims, JWT_SECRET, { expiresIn: '10m' });
 }
 
 export function verifyOauthStatePayload(state) {
@@ -764,10 +789,15 @@ export function verifyOauthStatePayload(state) {
   if (payload?.purpose !== 'github-backup' || !payload?.userId) {
     throw userFacingError('This GitHub connection link is not valid. Connect GitHub again.');
   }
-  return {
+  const platform = payload.platform === 'ios' || payload.platform === 'desktop' ? payload.platform : 'web';
+  const result = {
     userId: payload.userId,
-    platform: payload.platform === 'ios' ? 'ios' : 'web',
+    platform,
   };
+  if (platform === 'desktop' && isValidLoopbackPort(payload.loopbackPort)) {
+    result.loopbackPort = payload.loopbackPort;
+  }
+  return result;
 }
 
 export function verifyOauthState(state) {

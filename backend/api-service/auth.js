@@ -1,4 +1,5 @@
 // /backend/api-service/auth.js
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import bcrypt from 'bcryptjs';
@@ -28,9 +29,28 @@ const REFRESH_RATE_LIMIT = 60;
 const REFRESH_RATE_WINDOW_MS = 60 * 1000;
 const refreshRateHits = new Map();
 
+export const DESKTOP_HANDOFF_TTL_MS = 60 * 1000;
+const MAX_DESKTOP_HANDOFFS = 1000;
+const PKCE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
+const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
+const desktopHandoffs = new Map();
+
 /** Test hook: clear in-memory refresh rate-limit counters. */
 export function resetRefreshRateLimiter() {
     refreshRateHits.clear();
+}
+
+/** Test hook: clear in-memory desktop PKCE handoff handles. */
+export function resetDesktopHandoffs() {
+    desktopHandoffs.clear();
+}
+
+function pruneExpiredDesktopHandoffs(now = Date.now()) {
+    for (const [handle, entry] of desktopHandoffs) {
+        if (entry.expiresAtMs <= now) {
+            desktopHandoffs.delete(handle);
+        }
+    }
 }
 
 function getClientIp(req) {
@@ -192,6 +212,109 @@ authRoutes.post('/refresh', (req, res) => {
     } catch (error) {
         if (isDatabaseBusyError(error)) return respondDatabaseBusy(res);
         console.error('Token refresh error:', error);
+        return res.status(500).json({ error: 'Internal server error' });
+    }
+});
+
+// POST /auth/desktop-handoff - Park a 60s single-use PKCE handoff handle for Panino Desktop
+authRoutes.post('/auth/desktop-handoff', authenticateToken, (req, res) => {
+    const codeChallenge = typeof req.body?.codeChallenge === 'string' ? req.body.codeChallenge : '';
+    const state = typeof req.body?.state === 'string' ? req.body.state : '';
+
+    if (!PKCE_CHALLENGE_PATTERN.test(codeChallenge) || state.trim().length < 1 || state.length > 256) {
+        return res.status(400).json({ error: 'Invalid codeChallenge or state', code: 'INVALID_REQUEST' });
+    }
+
+    const now = Date.now();
+    pruneExpiredDesktopHandoffs(now);
+
+    if (desktopHandoffs.size >= MAX_DESKTOP_HANDOFFS) {
+        return res.status(503).json({ error: 'Too many pending desktop sign-ins. Try again shortly.', code: 'HANDOFF_CAPACITY' });
+    }
+
+    const handle = crypto.randomBytes(32).toString('base64url');
+    const expiresAtMs = now + DESKTOP_HANDOFF_TTL_MS;
+    const expiresAt = new Date(expiresAtMs).toISOString();
+
+    desktopHandoffs.set(handle, {
+        userId: req.user.user_id,
+        codeChallenge,
+        state,
+        expiresAtMs,
+    });
+
+    setNoStoreHeaders(res);
+    return res.status(201).json({ handle, expiresAt });
+});
+
+// POST /auth/desktop-complete - Exchange a single-use desktop handoff handle + PKCE verifier for a persistent session
+authRoutes.post('/auth/desktop-complete', (req, res) => {
+    setNoStoreHeaders(res);
+    if (!checkRefreshRateLimit(req, res)) return undefined;
+
+    const handle = typeof req.body?.handle === 'string' ? req.body.handle : '';
+    const codeVerifier = typeof req.body?.codeVerifier === 'string' ? req.body.codeVerifier : '';
+
+    if (!handle.trim() || handle.length > 256 || !PKCE_VERIFIER_PATTERN.test(codeVerifier)) {
+        return res.status(400).json({ error: 'Invalid desktop handoff parameters', code: 'INVALID_REQUEST' });
+    }
+
+    const now = Date.now();
+    pruneExpiredDesktopHandoffs(now);
+
+    // Consume atomically so even a failed verifier attempt cannot brute-force the same handle.
+    const entry = desktopHandoffs.get(handle);
+    if (entry) {
+        desktopHandoffs.delete(handle);
+    }
+
+    if (!entry || entry.expiresAtMs <= now) {
+        return res.status(401).json({
+            error: 'Invalid or expired desktop handoff',
+            code: 'INVALID_HANDOFF',
+        });
+    }
+
+    const computedChallenge = crypto
+        .createHash('sha256')
+        .update(codeVerifier, 'ascii')
+        .digest('base64url');
+    const expectedBuf = Buffer.from(entry.codeChallenge, 'utf8');
+    const computedBuf = Buffer.from(computedChallenge, 'utf8');
+    const matches = expectedBuf.length === computedBuf.length
+        && crypto.timingSafeEqual(expectedBuf, computedBuf);
+
+    if (!matches) {
+        return res.status(401).json({
+            error: 'Invalid or expired desktop handoff',
+            code: 'INVALID_HANDOFF',
+        });
+    }
+
+    try {
+        const db = getAuthDb();
+        const user = db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(entry.userId);
+        if (!user) {
+            return res.status(401).json({
+                error: 'Invalid or expired desktop handoff',
+                code: 'INVALID_HANDOFF',
+            });
+        }
+
+        const session = createSession(user, { userAgent: req.headers['user-agent'] });
+        return res.status(200).json({
+            token: session.token,
+            refreshToken: session.refreshToken,
+            expiresAt: session.expiresAt,
+            user: {
+                id: user.id,
+                name: user.name,
+                email: user.email,
+            },
+        });
+    } catch (error) {
+        if (isDatabaseBusyError(error)) return respondDatabaseBusy(res);
+        console.error('Desktop handoff completion error:', error);
         return res.status(500).json({ error: 'Internal server error' });
     }
 });

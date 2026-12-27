@@ -128,3 +128,88 @@ describe('the outline and heading ids', () => {
         expect(Date.now() - started).toBeLessThan(5000);
     });
 });
+
+describe('chunked heading hooks (headingSlugStartCounts & externalHeadingSlugs)', () => {
+    it('seeds Slugger occurrences via constructor or seed() using 0-based counters', () => {
+        const seededFromObj = new Slugger({ overview: 0 });
+        expect(seededFromObj.slug('Overview')).toBe('overview-1');
+        expect(seededFromObj.occurrences.get('overview')).toBe(1);
+        expect(seededFromObj.occurrences.get('overview-1')).toBe(0);
+        expect(seededFromObj.slug('Overview')).toBe('overview-2');
+
+        const seededFromMap = new Slugger().seed(new Map([['overview', 1], ['overview-1', 0]]));
+        expect(seededFromMap.slug('Overview')).toBe('overview-2');
+        expect(seededFromMap.slug('Overview 1')).toBe('overview-1-1');
+
+        // Ignores invalid entries without throwing.
+        const guarded = new Slugger({ '': 0, badNeg: -1, badFloat: 1.5, badType: '1', good: 0 });
+        expect(guarded.slug('good')).toBe('good-1');
+        expect(guarded.slug('badNeg')).toBe('badneg');
+    });
+
+    it('matches single-pass duplicate heading numbering across chunks via env.headingSlugStartCounts', () => {
+        const chunk1 = '# Overview\n\n## Overview\n';
+        const chunk2 = '## Overview\n\n## Overview 1\n\n## Overview\n';
+        const full = `${chunk1}\n${chunk2}`;
+
+        const singlePassEnv = {};
+        createDocumentRenderer().parse(full, singlePassEnv);
+
+        // Snapshot after chunk1: "Overview" seen twice -> { overview: 1, 'overview-1': 0 }.
+        const seedCounts = new Map([['overview', 1], ['overview-1', 0]]);
+        const chunk2EnvMap = { headingSlugStartCounts: seedCounts };
+        const chunk2HtmlMap = createDocumentRenderer().render(chunk2, chunk2EnvMap);
+
+        const chunk2EnvObj = { headingSlugStartCounts: { overview: 1, 'overview-1': 0 } };
+        const chunk2HtmlObj = createDocumentRenderer().render(chunk2, chunk2EnvObj);
+
+        expect(chunk2HtmlObj).toBe(chunk2HtmlMap);
+        expect(chunk2EnvMap.outline.map((h) => h.slug)).toEqual(
+            singlePassEnv.outline.slice(2).map((h) => h.slug),
+        );
+        expect(chunk2HtmlMap).toContain('id="pn-overview-2"');
+        expect(chunk2HtmlMap).toContain('id="pn-overview-1-1"');
+        expect(chunk2HtmlMap).toContain('id="pn-overview-3"');
+    });
+
+    it('rewrites cross-chunk fragment links and validates self-doc links via env.externalHeadingSlugs', () => {
+        const docId = '6f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c';
+        const chunk = [
+            'Jump to [remote](#remote-section), [missing](#no-such-heading), and [local](#local-part).',
+            '',
+            `Self links: [ok](panino:doc/${docId}#remote-section) and [broken](panino:doc/${docId}#gone).`,
+            '',
+            '## Local part',
+        ].join('\n');
+
+        const envWithSet = {
+            documentId: docId,
+            externalHeadingSlugs: new Set(['remote-section']),
+        };
+        const htmlSet = createDocumentRenderer({ documentLinks: 'app' }).render(chunk, envWithSet);
+
+        const envWithArray = {
+            documentId: docId,
+            externalHeadingSlugs: ['remote-section'],
+        };
+        const htmlArray = createDocumentRenderer({ documentLinks: 'app' }).render(chunk, envWithArray);
+
+        expect(htmlArray).toBe(htmlSet);
+        expect(htmlSet).toContain('<a href="#pn-remote-section" data-pn-heading="remote-section">remote</a>');
+        expect(htmlSet).toContain('<a href="#no-such-heading">missing</a>');
+        expect(htmlSet).toContain('<a href="#pn-local-part" data-pn-heading="local-part">local</a>');
+        expect(htmlSet).toContain('<a href="#pn-remote-section" data-pn-heading="remote-section">ok</a>');
+        expect(htmlSet).toContain('<a href="#pn-gone" data-pn-heading="gone" class="pn-link-broken">broken</a>');
+        // env.outline keeps only local headings; env.headingSlugs holds the union.
+        expect(envWithSet.outline.map((h) => h.slug)).toEqual(['local-part']);
+        expect(envWithSet.headingSlugs).toEqual(new Set(['local-part', 'remote-section']));
+    });
+
+    it('rewrites cross-chunk links even when a chunk contains no local headings', () => {
+        const env = { externalHeadingSlugs: new Set(['appendix-a']) };
+        const html = createDocumentRenderer().render('See [Appendix A](#appendix-a).', env);
+        expect(html).toContain('<a href="#pn-appendix-a" data-pn-heading="appendix-a">Appendix A</a>');
+        expect(env.outline).toEqual([]);
+        expect(env.headingSlugs).toEqual(new Set(['appendix-a']));
+    });
+});
