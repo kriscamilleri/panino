@@ -3,7 +3,7 @@
 > Local-first native Windows & Linux desktop client for Panino built with Rust, GPUI, `gpui-component`, Blitz, QuickJS-NG (`rquickjs`), `yrs`, and statically linked CR-SQLite over the versioned `shared/` contract.
 > Status: proposed
 > Created: 2026-12-27
-> Last updated: 2026-12-27 — Incorporated Carbon engineering review (16 findings) and parallel subagent execution plan
+> Last updated: 2026-12-27 — Incorporated Carbon engineering review (16 findings), parallel subagent execution plan, and 3-layer UI & screenshot verification plan
 > Related specs: [`ios-native-app.md`](../active/ios-native-app.md), [`ios-web-parity.md`](../active/ios-web-parity.md), [`workspace-layouts.md`](workspace-layouts.md)
 
 ---
@@ -220,6 +220,7 @@ Most backend endpoints already exist (`DELETE /me`, persistent refresh sessions,
 - Hierarchical folder tree with drag-and-drop & full CRUD context menus, List/Card views, multi-tag filter bar, Search + `PropertyPicker` UI, Trash (restore/empty), bulk multi-select, Quick Capture, Command Palette, Account Details (`created_at`, `database_size_bytes`, copyable User ID), Email Verification banner, Sync Pause toggle, and Terms of Service.
 - `gpui-component` Markdown Editor: Rope/Tree-sitter highlighting, LF normalization, $O(\log N)$ UTF-8↔UTF-16 mapping, formatting bar, checklist toggling, per-document undo/redo, full **`typewriter.desktop`** 6-field parity (`scrolling`, `anchorPercent` overscroll padding, `contextLines`, `highlightLine`, `dim` paragraph/sentence scrims, `dimStrength`), `[[` Document link & YAML front-matter tag autocomplete popovers, clipboard image paste + file/Image Library pickers, Stats bar, Document Info panel, and Page Break tool.
 - `panino-preview-blitz`: `toggleTaskAt(..., expectedCount)` interactive checkboxes, internal `panino:doc/` & `#pn-<slug>` navigation, broken-link decoration, exact `[data-source-line]` Scroll Sync, Parley multi-root selection + GPUI quad overlay, Dark/Light/System appearance, and WOFF2→TTF font caching.
+- **Test-only E2E visual harness (`--e2e-scenario <path>` + `--screenshot-dir <dir>`):** Scripted deterministic scenario runner inside `panino-desktop` (gated behind a dev/test CLI flag) that drives navigation, layout switches, typing, theme toggles, and modals in the real compiled GPUI window, waits for settled idle frames, and triggers real compositor screenshot captures for Gate 2–5 visual verification (see §9.3).
 
 ### Wave 3 — Power Features: Styles, PDF, Diffs, Revisions, Images & Import/Export
 - **Named Styles & PDF Export:** Preview Styles, Print Styles, Library → Folder → Document inheritance, Template style assignments, PDF export (`POST /render-pdf` → native Save As + OS PDF viewer via `org.freedesktop.portal.OpenURI.OpenFile` FD on Linux), and capability-gated **"Open Exact HTML Preview in Browser"** loopback server.
@@ -336,25 +337,49 @@ flowchart TD
 | **3** | 4 Feature Agents | `panino-desktop/src/{styles,pdf}/`, `{diff,revisions}/`, `{templates,globals,toc}/`, `{image_manager,import_export_ui}/` | Per-module `#[gpui::test]` + loopback capability-token security + portal directory-picker linked-image import |
 | **4** | 3–5 Agents | `panino-desktop/src/spaces/`, `src/collab/`, `src/addons/{ai,github,odoo}/` | Multi-client `yrs` + Node backend E2E, IME preedit rebase test, `is_addon_active` isolation |
 | **5** | 3 Packaging/OS Agents | `panino-desktop/src/os/`, `packaging/{flatpak,snap}/`, `packaging/windows/` | Flatpak & strict Snap install (`gpu-2404`, `opengl`, `network-bind`), hardware Vulkan audit (Mesa/NVIDIA), Windows `.msi`/NSIS |
-| **All** | `SA-Verifier` (Read-Only) | None (reviews & gates every wave merge) | `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, security & perf gate audit |
+| **All** | `SA-Verifier` (Read-Only) | None (reviews & gates every wave merge) | `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, security & perf gate audit, plus **Layer 3 full-window PNG visual inspection** at Gates 2–5 |
 
 ---
 
-## 9) Verification & Performance Gates
+## 9) Verification, Visual UI Testing & Performance Gates
 
-Before shipping each wave, verify:
+Before shipping each wave, verify all applicable gates:
 
-1. **Contract & parent repo gates:** `npm run desktop:contract:check`, `npm run lint`, `npm run test:be` (including desktop GitHub OAuth & PKCE signup handoff tests), `npm run test:fe`, and `cd shared && npm test`.
-2. **Headless core & preview tests (`cargo test` on Linux & Windows CI):** CR-SQLite dual-cursor sync parity, `crsql_finalize()` Windows NTFS delete/reopen test, conflict locking, `SPACE_ALLOWED_COLUMNS`, `rquickjs` golden fixture + Odoo `Intl` + 2 MiB incremental chunking parity, `yrs` ↔ Node `yjs@13.6.32` cross-wire tests, ZIP traversal/bomb limits, mocked API/add-on tests, and Blitz Light/Dark/Odoo PNG snapshot checks.
-3. **Performance benchmarks (measured in Wave 0 and tracked through Wave 5):**
-   - Cold launch to usable workspace: **< 350 ms**
-   - Idle / active RAM (typical workspace): **< 75 MB**
-   - Editor keystroke latency on a **2 MiB** document: **< 5 ms**
-   - Incremental Blitz live Preview rebuild on a **2 MiB** document: **< 40 ms** (zero UI thread blocking)
-   - Continuous Preview scrolling at 2× HiDPI: flat VRAM/RAM (no `RenderImage` leak under `cx.drop_image(..., Some(window))`)
-4. **Linux GPU hardware-acceleration verification (Flatpak & Snap):**
-   - Verify on real Intel/AMD Mesa and NVIDIA hosts (both Wayland and X11) that GPUI selects a **hardware Vulkan adapter** (not `lavapipe`/`llvmpipe`) inside both the installed **Flatpak** (`flatpak run ...`) and strict-confined **Snap** (`snap connections` confirming `gpu-2404` → `mesa-2404:gpu-2404`, `opengl`, and `network-bind`, audited with `graphics-test-tools`).
-   - Verify that launching in a software-only VM displays the diagnostic dialog (with NVIDIA `flatpak update` hint where applicable) and launches cleanly when `PANINO_ALLOW_EMULATED_GPU=1` is set.
+### 9.1 Contract & Parent Repo Gates
+- `npm run desktop:contract:check`, `npm run lint`, `npm run test:be` (including desktop GitHub OAuth & PKCE signup handoff tests), `npm run test:fe`, and `cd shared && npm test`.
+
+### 9.2 Headless Core Tests (`cargo test` on Linux & Windows CI)
+- CR-SQLite dual-cursor sync parity, `crsql_finalize()` Windows NTFS delete/reopen test, conflict locking, `SPACE_ALLOWED_COLUMNS`, `rquickjs` golden fixture + Odoo `Intl` + 2 MiB incremental chunking parity, `yrs` ↔ Node `yjs@13.6.32` cross-wire tests, ZIP traversal/bomb limits, and mocked API/add-on tests.
+
+### 9.3 Three-Layer UI & Visual Screenshot Verification Pyramid
+Because GPUI's `#[gpui::test]` runs on a headless `TestPlatform` without actual Vulkan/DX11 shader rasterization, UI correctness is verified across three complementary layers:
+
+1. **Layer 1 — Headless `#[gpui::test]` (Fast CI Logic & Interaction):**
+   - Verifies focus management, keyboard shortcuts, click dispatch, folder DnD, `workspace-layouts.md` percentage math (`100.00%`, `60px` collapse, legacy `uiSettings` non-clobber), `cx.drop_image(..., Some(window))` eviction counts, and modal open/close transitions.
+2. **Layer 2 — Headless `panino-preview-blitz` PNG Regression Tests (`cargo test -p panino-preview-blitz`):**
+   - Deterministic pixel/SSIM snapshot checks (no window manager required) covering Light & Dark `DEFAULT_PREVIEW_STYLES`, Odoo Sales Order tables, bundled fonts (`Source Sans 3`, `Playfair Display`, `JetBrains Mono`), broken links, page-break banners, and Parley multi-root selection geometry.
+3. **Layer 3 — Real Rendered Full-Window E2E & Screenshot Verification (Mandatory at Gates 2, 3, 4 & 5):**
+   - Launch the **real compiled `panino-desktop` binary** against a local Panino backend with a seeded throwaway user (mirroring `PaninoEndToEndUITests` on iOS) using `--e2e-scenario <file>` + `--screenshot-dir <dir>`:
+     - **Linux:** real desktop (hardware Vulkan) or headless Wayland (`weston --headless` / `sway` + `grim`) / X11 (`Xvfb` + `import`) with `PANINO_ALLOW_EMULATED_GPU=1` strictly in headless CI.
+     - **Windows:** real DX11 framebuffer capture (`Windows.Graphics.Capture` / `BitBlt`).
+   - **Automated pixel sanity assertions:** Assert non-blank framebuffers (catches Vulkan/DX11 black-screen regressions), known color-patch sanity (catches RGBA↔BGRA channel swaps in Blitz tiles), and expected pane bounding boxes.
+   - **Required screenshot matrix (Light & Dark modes where applicable):**
+     - **Gate 2:** Sign-In / Custom Server / Guest, all 4 built-in Workspace Layouts (`Default`, `Live Writing`, `Focus`, `Reading`), hierarchical Folder Tree + multi-tag filter + Search/`PropertyPicker`, Editor (Typewriter dimming + anchor line, `[[` autocomplete popover), and Split Editor + Blitz Preview (bundled fonts, offline image, GFM/Odoo table, interactive checkbox, Parley selection quad overlay).
+     - **Gate 3:** Named Style Preset editor, Stale ToC banner & ToC options modal, visual `DiffView` & per-region Conflict Resolution modal, Revision Compare view, Image Manager, and Import/Export modals.
+     - **Gate 4:** Shared Spaces management & Recoverable Transfers banner, Live Yjs Collaboration (remote carets + participant avatar stack), and active Add-on views (`AI Agents`, `GitHub Backup`, `Odoo` Send / Sales Order block / Overview).
+     - **Gate 5:** Final packaged Flatpak, strict Snap, and Windows installer smoke screenshots on real hardware GPUs + Linux software-Vulkan diagnostic dialog screenshot.
+   - **Visual inspection gate (`SA-Verifier`):** At Gates 2–5, inspect the captured PNGs directly to verify layout alignment, typography, Light/Dark contrast, table/image rendering, and zero clipping/overlap, recording the verified screenshot checklist in the agent log.
+
+### 9.4 Performance Benchmarks (Measured in Wave 0, Tracked Through Wave 5)
+- Cold launch to usable workspace: **< 350 ms**
+- Idle / active RAM (typical workspace): **< 75 MB**
+- Editor keystroke latency on a **2 MiB** document: **< 5 ms**
+- Incremental Blitz live Preview rebuild on a **2 MiB** document: **< 40 ms** (zero UI thread blocking)
+- Continuous Preview scrolling at 2× HiDPI: flat VRAM/RAM (no `RenderImage` leak under `cx.drop_image(..., Some(window))`)
+
+### 9.5 Linux GPU Hardware-Acceleration Verification (Flatpak & Snap)
+- Verify on real Intel/AMD Mesa and NVIDIA hosts (both Wayland and X11) that GPUI selects a **hardware Vulkan adapter** (not `lavapipe`/`llvmpipe`) inside both the installed **Flatpak** (`flatpak run ...`) and strict-confined **Snap** (`snap connections` confirming `gpu-2404` → `mesa-2404:gpu-2404`, `opengl`, and `network-bind`, audited with `graphics-test-tools`).
+- Verify that launching in a software-only VM displays the diagnostic dialog (with NVIDIA `flatpak update` hint where applicable) and launches cleanly when `PANINO_ALLOW_EMULATED_GPU=1` is set.
 
 ---
 
