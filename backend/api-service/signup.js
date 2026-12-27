@@ -1,16 +1,15 @@
 // /backend/api-service/signup.js
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
 import fetch from 'node-fetch';
 import { URLSearchParams } from 'url';
 import { getAuthDb, getUserDb, isDatabaseBusyError, respondDatabaseBusy } from './db.js';
 import { normalizeAccountEmail } from './accountEmail.js';
+import { createSession } from './sessions.js';
 
 export const signupRoutes = express.Router();
 const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY || '';
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-for-dev';
 
 async function verifyTurnstile(token) {
     if (!TURNSTILE_SECRET_KEY) return true; // Skip if no key
@@ -60,18 +59,21 @@ signupRoutes.post('/signup', async (req, res) => {
             console.error(`Could not pre-populate user data for ${userId}:`, e);
         }
 
-        const token = jwt.sign(
-            { user_id: userId, sub: userId, name, email },
-            JWT_SECRET,
-            { expiresIn: '7d' }
+        const session = createSession(
+            { id: userId, name, email },
+            { userAgent: req.headers['user-agent'] },
         );
-        res.status(201).json({ 
-            token,
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Pragma', 'no-cache');
+        res.status(201).json({
+            token: session.token,
+            refreshToken: session.refreshToken,
+            expiresAt: session.expiresAt,
             user: {
                 id: userId,
                 name,
-                email
-            }
+                email,
+            },
         });
     } catch (error) {
         if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {

@@ -5,6 +5,8 @@ import crypto from 'crypto';
 import { getAuthDb, isDatabaseBusyError, respondDatabaseBusy } from './db.js';
 import { sendPasswordResetEmail } from './mailer.js';
 import { markAccountEmailVerified } from './accountEmail.js';
+import { revokeUserSessions } from './sessions.js';
+import { disconnectRevokedSessions } from './websocket.js';
 
 export const passwordResetRoutes = express.Router();
 
@@ -62,6 +64,8 @@ passwordResetRoutes.post('/reset-password', async (req, res) => {
         const newPasswordHash = bcrypt.hashSync(newPassword, 10);
         db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newPasswordHash, resetRequest.user_id);
         db.prepare('DELETE FROM password_resets WHERE token_hash = ?').run(tokenHash);
+        revokeUserSessions(resetRequest.user_id);
+        disconnectRevokedSessions(req.clients, resetRequest.user_id);
         // The link was mailed to the account's address, so whoever used it
         // receives mail there.
         markAccountEmailVerified(resetRequest.user_id);

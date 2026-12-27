@@ -312,7 +312,12 @@ async function regeneratePdf() {
     finalHtmlForPdf.value = `<style>${body.cssStyles}</style>
       ${body.htmlContent}`;
 
-    const blob = await requestPdf({ apiUrl: API_URL, token: authStore.token, body });
+    const blob = await requestPdf({
+      apiUrl: API_URL,
+      token: authStore.token,
+      body,
+      fetchImpl: (url, opts) => (typeof authStore.authFetch === 'function' ? authStore.authFetch(url, opts) : fetch(url, opts)),
+    });
     if (pdfUrl.value) URL.revokeObjectURL(pdfUrl.value);
     pdfUrl.value = URL.createObjectURL(blob);
   } catch (error) {

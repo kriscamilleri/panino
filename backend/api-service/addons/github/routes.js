@@ -15,6 +15,7 @@ import {
   GITHUB_OAUTH_URL,
   buildFrontendRedirect,
   buildGithubCallbackUrl,
+  buildIosRedirect,
   createGithubRepo,
   createOauthState,
   decryptToken,
@@ -35,15 +36,19 @@ import {
   saveBackupConfig,
   startBackupForUser,
   takePendingConnection,
-  verifyOauthState,
+  verifyOauthStatePayload,
 } from './backup.js';
 
 export const githubRoutes = express.Router();
 export const githubPublicRoutes = express.Router();
 
 /** Where the browser comes back to: Settings, where the add-on's card finishes the connection. */
-function returnTo(req, res, result, extra = {}) {
-  return res.redirect(buildFrontendRedirect(req, { addon: ADDON_ID, addonResult: result, ...extra }));
+function returnTo(req, res, result, extra = {}, { platform = 'web' } = {}) {
+  const params = { addon: ADDON_ID, addonResult: result, ...extra };
+  if (platform === 'ios') {
+    return res.redirect(buildIosRedirect(params));
+  }
+  return res.redirect(buildFrontendRedirect(req, params));
 }
 
 const OAUTH_ERROR_MESSAGES = Object.freeze({
@@ -53,30 +58,38 @@ const OAUTH_ERROR_MESSAGES = Object.freeze({
 githubPublicRoutes.get('/callback', (req, res) => {
   const { code, state, error } = req.query;
 
+  let parsedState = null;
+  if (state) {
+    try {
+      parsedState = verifyOauthStatePayload(String(state));
+    } catch {
+      parsedState = null;
+    }
+  }
+  const platform = parsedState?.platform || 'web';
+
   if (error) {
     return returnTo(req, res, 'error', {
       addonMessage: OAUTH_ERROR_MESSAGES[String(error)] || 'GitHub did not finish the connection. Try again.',
-    });
+    }, { platform });
   }
 
-  let userId;
-  try {
-    userId = verifyOauthState(String(state || ''));
-  } catch {
+  if (!parsedState) {
     return returnTo(req, res, 'error', { addonMessage: 'This GitHub connection link is not valid or has expired. Connect GitHub again.' });
   }
+  const { userId } = parsedState;
   // The state proves who started the connection; the switch may have changed since.
   if (!isAddonEnabled(userId, ADDON_ID)) {
-    return returnTo(req, res, 'error', { addonMessage: 'Turn on GitHub backup in Settings → Add-ons first.' });
+    return returnTo(req, res, 'error', { addonMessage: 'Turn on GitHub backup in Settings → Add-ons first.' }, { platform });
   }
   if (!code) {
-    return returnTo(req, res, 'error', { addonMessage: 'GitHub did not finish the connection. Try again.' });
+    return returnTo(req, res, 'error', { addonMessage: 'GitHub did not finish the connection. Try again.' }, { platform });
   }
 
   // Nothing is stored yet: the signed-in app completes it (POST /complete), so a link
   // started from someone else's account cannot attach this browser's GitHub to it.
   const handle = parkPendingConnection({ userId, code: String(code), redirectUri: buildGithubCallbackUrl(req) });
-  return returnTo(req, res, 'pending', { handle });
+  return returnTo(req, res, 'pending', { handle }, { platform });
 });
 
 githubRoutes.post('/complete', async (req, res) => {
@@ -136,11 +149,12 @@ githubRoutes.post('/connect', (req, res) => {
     return res.status(503).json({ error: 'GitHub OAuth is not configured on the server' });
   }
 
+  const platform = req.body?.platform === 'ios' ? 'ios' : 'web';
   const authorizeUrl = new URL(`${GITHUB_OAUTH_URL}/authorize`);
   authorizeUrl.searchParams.set('client_id', getGithubClientId());
   authorizeUrl.searchParams.set('redirect_uri', buildGithubCallbackUrl(req));
   authorizeUrl.searchParams.set('scope', 'repo');
-  authorizeUrl.searchParams.set('state', createOauthState(req.user.user_id));
+  authorizeUrl.searchParams.set('state', createOauthState(req.user.user_id, { platform }));
   authorizeUrl.searchParams.set('allow_signup', 'true');
 
   res.json({ authorizeUrl: authorizeUrl.toString() });

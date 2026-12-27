@@ -38,10 +38,11 @@ function isValidRequestId(value) {
 }
 
 /** Creates the per-socket state stored in the `clients` map at handshake. */
-export function createClientState({ userId, siteId }) {
+export function createClientState({ userId, siteId, sessionId = null }) {
   return {
     userId,
     siteId,
+    sessionId,
     // dbKey -> siteId, the v1 subscription set. Starts empty per COLLAB-00
     // §4 ("new sockets begin with empty subscriptions"); the legacy
     // userId/siteId fields above remain the sole source of truth for
@@ -469,6 +470,34 @@ export function notifySpaceMembershipChanged(clients, versionsByUser) {
   });
 }
 
+/**
+ * Close open WebSocket connections belonging to revoked sessions.
+ * Pass `sessionId` to close one specific session, or `exceptSessionId` to close
+ * every other session for `userId`. Omit both to close all of `userId`'s sockets.
+ */
+export function disconnectRevokedSessions(
+  clients,
+  userId,
+  { sessionId = null, exceptSessionId = null } = {},
+) {
+  let closed = 0;
+  clients?.forEach((clientState, clientWs) => {
+    if (clientState.userId !== userId) return;
+    if (sessionId) {
+      if (clientState.sessionId !== sessionId) return;
+    } else if (exceptSessionId && clientState.sessionId === exceptSessionId) {
+      return;
+    }
+    try {
+      clientWs.close(1008, "Session revoked");
+      closed += 1;
+    } catch {
+      // Best-effort; the socket may already be closing.
+    }
+  });
+  return closed;
+}
+
 function countConnectionsForUser(clients, userId) {
   let count = 0;
   clients.forEach((clientState) => {
@@ -510,9 +539,19 @@ export function attachWebSocketHandlers(wss, clients, jwtSecret) {
       if (err) return ws.close(1008, "Invalid token");
 
       const userId = payload.user_id;
+      const sessionId = typeof payload.sid === "string" ? payload.sid : null;
       let knownUser;
+      let activeSession = true;
       try {
-        knownUser = getAuthDb().prepare("SELECT 1 FROM users WHERE id = ?").get(userId);
+        const authDb = getAuthDb();
+        knownUser = authDb.prepare("SELECT 1 FROM users WHERE id = ?").get(userId);
+        if (knownUser && sessionId) {
+          activeSession = Boolean(
+            authDb.prepare(
+              "SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND revoked_at IS NULL AND expires_at > ?",
+            ).get(sessionId, userId, new Date().toISOString()),
+          );
+        }
       } catch (error) {
         // An exception here would leave the `connection` listener and take the
         // whole process down. A locked or unreadable auth database is a reason
@@ -523,11 +562,18 @@ export function attachWebSocketHandlers(wss, clients, jwtSecret) {
       if (!knownUser) {
         return ws.close(1008, "Invalid token");
       }
+      if (!activeSession) {
+        return ws.close(1008, "Session revoked");
+      }
       if (countConnectionsForUser(clients, userId) >= MAX_CONNECTIONS_PER_USER) {
         return ws.close(1008, "Too many connections for this account");
       }
 
-      const clientState = createClientState({ userId, siteId });
+      const clientState = createClientState({
+        userId,
+        siteId,
+        sessionId,
+      });
       clientState.collabManager = collabManager;
       clients.set(ws, clientState);
       console.log("WebSocket client connected and authenticated");

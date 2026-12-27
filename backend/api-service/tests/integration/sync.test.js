@@ -187,7 +187,7 @@ describe("POST /sync", () => {
         changes: [],
       });
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(401);
   });
 
   it("refuses a malformed primary key instead of handing it to the extension", async () => {

@@ -743,16 +743,35 @@ export function takePendingConnection(handle) {
   return entry.expiresAt > Date.now() ? entry : null;
 }
 
-export function createOauthState(userId) {
-  return jwt.sign({ purpose: 'github-backup', userId }, JWT_SECRET, { expiresIn: '10m' });
+export function buildIosRedirect(params = {}) {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      query.set(key, String(value));
+    }
+  });
+  const suffix = query.toString();
+  return `panino://addons/${ADDON_ID}/return${suffix ? `?${suffix}` : ''}`;
 }
 
-export function verifyOauthState(state) {
+export function createOauthState(userId, { platform = 'web' } = {}) {
+  const normalizedPlatform = platform === 'ios' ? 'ios' : 'web';
+  return jwt.sign({ purpose: 'github-backup', userId, platform: normalizedPlatform }, JWT_SECRET, { expiresIn: '10m' });
+}
+
+export function verifyOauthStatePayload(state) {
   const payload = jwt.verify(state, JWT_SECRET);
   if (payload?.purpose !== 'github-backup' || !payload?.userId) {
     throw userFacingError('This GitHub connection link is not valid. Connect GitHub again.');
   }
-  return payload.userId;
+  return {
+    userId: payload.userId,
+    platform: payload.platform === 'ios' ? 'ios' : 'web',
+  };
+}
+
+export function verifyOauthState(state) {
+  return verifyOauthStatePayload(state).userId;
 }
 
 export function getBackupStatusPayload(config, userId) {

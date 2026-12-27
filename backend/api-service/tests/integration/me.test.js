@@ -204,6 +204,35 @@ describe('POST /me/password', () => {
         expect(response.status).toBe(401);
         expect(response.body).toHaveProperty('error');
     });
+
+    it('revokes other device sessions while keeping the current session active', async () => {
+        const deviceA = await request(app)
+            .post('/login')
+            .send({ email: testUser.email, password: 'password123' })
+            .expect(200);
+        const deviceB = await request(app)
+            .post('/login')
+            .send({ email: testUser.email, password: 'password123' })
+            .expect(200);
+
+        await request(app)
+            .post('/me/password')
+            .set('Authorization', `Bearer ${deviceA.body.token}`)
+            .send({ currentPassword: 'password123', newPassword: 'newpassword456' })
+            .expect(200);
+
+        // Current device can still refresh
+        await request(app)
+            .post('/refresh')
+            .send({ refreshToken: deviceA.body.refreshToken })
+            .expect(200);
+
+        // Other device was revoked
+        await request(app)
+            .post('/refresh')
+            .send({ refreshToken: deviceB.body.refreshToken })
+            .expect(401);
+    });
 });
 
 describe('POST /refresh', () => {
@@ -236,7 +265,7 @@ describe('POST /refresh', () => {
         });
     });
 
-    it('should issue a new token for an authenticated user', async () => {
+    it('should issue a new token for a legacy authenticated user (and upgrade to refreshToken)', async () => {
         const token = getTestToken(testUser.userId);
         const response = await request(app)
             .post('/refresh')
@@ -244,6 +273,7 @@ describe('POST /refresh', () => {
 
         expect(response.status).toBe(200);
         expect(response.body).toHaveProperty('token');
+        expect(response.body).toHaveProperty('refreshToken');
         expect(typeof response.body.token).toBe('string');
         expect(response.body.token).not.toBe(token); // Should be a new token
     });
@@ -256,12 +286,12 @@ describe('POST /refresh', () => {
         expect(response.body).toHaveProperty('error');
     });
 
-    it('should reject with 403 for an invalid or expired token', async () => {
+    it('should reject with 401 for an invalid or expired token', async () => {
         const response = await request(app)
             .post('/refresh')
             .set('Authorization', 'Bearer invalid.token.here');
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(401);
         expect(response.body).toHaveProperty('error');
     });
 });

@@ -315,6 +315,7 @@ import { useCollabSessionStore } from '@/store/collabSessionStore';
 import { useOverTypePatches } from '@/composables/useOverTypePatches';
 import { useEditorLinks } from '@/composables/useEditorLinks';
 import { hasDocumentContentChanged, classifyEditorConflict } from '@/utils/documentPersistence';
+import { fetchWithAuth } from '@/utils/authFetch';
 import BaseButton from '@/components/BaseButton.vue';
 import BaseModal from '@/components/BaseModal.vue';
 import DiffView from '@/components/DiffView.vue';
@@ -1263,11 +1264,8 @@ async function uploadImage(fileObj, options = {}) {
     const imageTarget = file.value?.dbKey?.startsWith('space:')
       ? `?space=${encodeURIComponent(file.value.dbKey.slice('space:'.length))}`
       : '';
-    const response = await fetch(`${imageServiceUrl}/images${imageTarget}`, {
+    const response = await fetchWithAuth(authStore, `${imageServiceUrl}/images${imageTarget}`, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${authStore.token}`
-      },
       body: formData
     });
 
