@@ -2,7 +2,7 @@
 
 - **Agent:** Antigravity (Lead Coordinator + Parallel Subagents + Read-Only `SA-Verifier`)
 - **Start:** 2026-12-27 16:00
-- **Status:** In progress (Waves 0–4 complete; Wave 5 in progress)
+- **Status:** Complete (Waves 0–5 verified through Gate 5.Verify; pending physical Windows/Flatpak/Snap host verification & push/PR)
 - **Branch:** `feature/desktop-native-app` (worktree `.worktrees/desktop-native-app`, branched from `develop` `39fcc89` + merged committed `feature/persistent-sessions` `7b67d32` without disturbing uncommitted work in the main checkout)
 - **Spec:** [`docs/specs/active/desktop-native-app.md`](../../../specs/active/desktop-native-app.md)
 
@@ -21,7 +21,7 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - [x] Wave 2 (`panino-desktop` Alpha): Shell, Workspace Layouts, Library Sidebar, Editor, Blitz Preview, Layer 3 E2E runner + 9 full-window Light/Dark screenshots on Intel Vulkan GPU. Passed `SA-Verifier` **Gate 2.Verify**.
 - [x] Wave 3: Power features (Styles, PDF + capability-gated HTML preview, Diffs, Conflicts, Revisions, Templates, Globals, ToC + Stale ToC banner, Image Manager, 5-mode Import / 3-format Export) + 11/11 Layer 3 screenshots. Passed `SA-Verifier` **Gate 3.Verify**.
 - [x] Wave 4: Shared Spaces, Live Yjs Collaboration (`COLLAB-05`), Modular Add-ons (`ai`, `github`, `odoo`), + 1:1 Panino Web UI styling parity pass (`frontend/src/assets/main.css`, `Navbar.vue`, `SubMenuBar.vue`, `BaseButton.vue`, `BaseModal.vue`, `SidebarWithResizer.vue`, `identityColor.js`) + 10/10 Layer 3 screenshots. Passed `SA-Verifier` **Gate 4.Verify**.
-- [ ] Wave 5: OS integrations, Hardware-Vulkan Flatpak + Strict Snap + Windows installer + Gate 5.Verify.
+- [x] Wave 5: OS integrations (`panino://` & `.md` router, sandbox-safe single-instance IPC, tray/hotkey prefs, `MINIMUM_CLIENT_SCHEMA_VERSION` upgrade notice, real `ash` Linux hardware-Vulkan startup probe + Flatpak NVIDIA `flatpak update` diagnostic), hardware-Vulkan Flatpak & strict `core24`/`gpu-2404` Snap, Windows WiX v4 `.msi` & NSIS + `PerMonitorV2` manifest, full Linux + Windows MSVC CI & Release workflows, and 6/6 Gate 5 Layer 3 screenshots. Passed `SA-Verifier` **Gate 5.Verify**.
 
 ## Changes Made
 
@@ -64,6 +64,11 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - Implemented `addons_ui/` (`mod.rs`, `ai.rs`, `github.rs`, `odoo.rs` with zero cross-imports between sibling add-ons, strict `is_addon_active(id)` gating, AI `ZeroizeOnDrop` one-time revealed key & OAuth deep-link/paste consent, GitHub desktop loopback OAuth & live backup progress bar, Odoo write-only masked API key + expiry warning banner + Space-only Knowledge syncs + `≤ 25` batch resend cap).
 - **1:1 Panino Web UI Visual Parity Pass:** Aligned `ThemePalette` (`protocol.rs`), `BaseButton` / `BaseModal` / `.pn-input` (`settings/mod.rs`), `Navbar` / `SubMenuBar` (`workspace/mod.rs`), `Sidebar` / `TreeItem` (`sidebar/mod.rs`), `Editor` canvas (`editor/view.rs`), 4px split resizers (`main.rs`), and Dark Blitz Preview (`panino-preview-blitz/src/styles.rs`) directly to `frontend/src/assets/main.css` and Vue components (including Panino Web's exact `#151515`/`#1d1d1d`/`#242424`/`#2c2c2c` + `--pn-primary: #77a0a5` Dark palette, borderless ghost/danger buttons, `shadow-xl` modals with `×` close button, and `shadow-sm` inputs).
 
+### Wave 5 (`panino-desktop` OS Integrations, Hardware-GPU Packaging & Release CI)
+- Implemented `os/` (`deep_links.rs`, `single_instance.rs`, `tray_hotkey.rs`, `upgrade_notice.rs`, `vulkan_check.rs`): strict `panino://` & `.md` argument classifier, sandbox-safe single-instance IPC forwarding (`$XDG_RUNTIME_DIR/app/$FLATPAK_ID/`, `$SNAP_USER_DATA/`, Windows Named Pipe) with `0600` Unix socket + stale recovery, optional tray & quick-capture hotkey validation, `MINIMUM_CLIENT_SCHEMA_VERSION` upgrade banner & modal, and real Linux `ash` hardware-Vulkan startup check (`Intel(R) Graphics (LNL)` `Vulkan 1.4.354` classified as `HardwareAccelerated`; software `llvmpipe`/`lavapipe` triggers diagnostic dialog with explicit Flatpak NVIDIA `flatpak update` remediation & `PANINO_ALLOW_EMULATED_GPU=1` escape hatch).
+- Created Linux packaging under `packaging/flatpak/` (`sh.panino.Desktop.yml` on `org.freedesktop.Platform` `24.08` with `--device=dri` and zero `--filesystem=host`/`home`, `sh.panino.Desktop.desktop`, AppStream 2.0 `sh.panino.Desktop.metainfo.xml`, README), `packaging/snap/` (`snapcraft.yaml` `base: core24`, `confinement: strict`, `gpu-2404`/`mesa-2404`, `opengl`, `network-bind`, `home`, `password-manager-service`, zero bundled Mesa/`libvulkan1`), and `packaging/icons/` (`sh.panino.Desktop.svg` + 512×512 PNG).
+- Created Windows packaging under `packaging/windows/` (WiX v4 `panino-desktop.wxs`, NSIS 3.x `panino-desktop.nsi`, `PerMonitorV2` `panino-desktop.manifest`, README) and upgraded `.github/workflows/ci.yml` + created `.github/workflows/release.yml` (Linux + Windows MSVC CI matrix, manifest security audit, `.flatpak`, `.snap`, `.msi`, NSIS `.exe`, `SHA256SUMS.txt`, zero AppImage).
+
 ## Tests & Benchmarks
 
 ### Wave 0A (`SA-Verifier` PASS)
@@ -100,6 +105,13 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS** (0 errors, 0 code warnings)
 - `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo test --workspace --offline`: **PASS** (**256 passed, 0 failed**: `panino-desktop` 136, `panino-core` 87, `panino-preview-blitz` 15, `panino-crsqlite-sys` 9, vendored `crsql_*` 9)
 - Audited all Wave 4 §5 invariants (local Space DB + `ImageCache` wipe, cross-DB transfer safety, Yjs `COLLAB-05` + IME `StickyIndex` rebase, zero cross-imports between `ai`/`github`/`odoo`, strict `is_addon_active` gating, write-only zeroized Odoo API key, `≤ 25` batch resend cap).
+
+### Wave 5 (`SA-Verifier` Gate 5.Verify PASS)
+- `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS** (0 errors, 0 code warnings)
+- `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo test --workspace --offline`: **PASS** (**265 passed, 0 failed**: `panino-desktop` 145, `panino-core` 87, `panino-preview-blitz` 15, `panino-crsqlite-sys` 9, vendored `crsql_*` 9)
+- `npm run desktop:contract:check`: **PASS** (6 files verified)
+- Live Linux `ash` Vulkan probe on host: enumerated `Intel(R) Graphics (LNL)` (`IntegratedGpu`, `0x8086`, Vulkan `1.4.354`, `software=false`) + `llvmpipe` (`Cpu`, `software=true`) → `VulkanStartupDecision::HardwareAccelerated`.
+- Validated `desktop-file-validate`, `appstreamcli validate --no-net --pedantic`, Python YAML/XML checks, and zero forbidden AppImage/bundled-Mesa/`libvulkan` strings across all manifests.
 
 ## Verified Screenshots (Layer 3)
 
@@ -145,6 +157,21 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 | 9 | `09_addon_odoo_light.png` | 136.4 | **PASS** | Light `Odoo Integration` modal: 4 tabs, amber `API Key Expiring Soon (8 days)` banner, masked `••••••••` write-only API key (`Configured`) |
 | 10 | `10_addon_odoo_dark.png` | 24.6 | **PASS** | Panino Web Dark `Odoo Integration` modal: `#77a0a5` teal active tab, `#2c2c2c` inset inputs, borderless red `Disconnect`, `#3f2b14`/`#ffbc5e` expiry warning |
 
+### Gate 5 (`desktop/target/e2e-screenshots/gate5/`, `2660×1774` HiDPI on `Intel(R) Graphics (LNL) (Vulkan)`, seeded live local Panino backend on `:18085`) — `6/6 PASS`
+| # | Screenshot | Mean Lum | Status | Verified Visual Elements |
+|---|---|---:|---|---|
+| 1 | `01_software_vulkan_diagnostic_light.png` | 125.7 | **PASS** | Light `Hardware Vulkan GPU Required` modal (`×`), `llvmpipe` Software (CPU) card, `Flatpak NVIDIA Driver Sync Required` (`flatpak update`), `PANINO_ALLOW_EMULATED_GPU=1`, pinned footer |
+| 2 | `02_software_vulkan_diagnostic_dark.png` | 23.5 | **PASS** | Panino Web Dark `#242424` modal + `#77a0a5` teal primary CTA + amber warning box, explicit `flatpak update` & `PANINO_ALLOW_EMULATED_GPU=1` |
+| 3 | `03_client_upgrade_notice_light.png` | 111.3 | **PASS** | Light `Update Panino Desktop` modal (`v3 -> v4`, `v0.1.0 -> 0.2.0`), server origin, release download URL, `Work Offline for Now` / `Download Latest Release` |
+| 4 | `04_client_upgrade_notice_dark.png` | 19.9 | **PASS** | Panino Web Dark `Update Panino Desktop` modal with `#77a0a5` teal primary button & high-contrast schema metrics |
+| 5 | `05_final_release_smoke_light.png` | 213.0 | **PASS** | Full 1:1 Panino Web Light 3-pane workspace: Navbar, SubMenuBar, Sidebar (`All Documents 3`), Stale ToC banner, Editor, Blitz Preview (accurate Blue/Emerald/Amber PNG, Sales Order table, JetBrains Mono code) |
+| 6 | `06_final_release_smoke_dark.png` | 33.7 | **PASS** | Full 1:1 Panino Web Dark 3-pane workspace (`#151515`/`#1d1d1d`/`#2c2c2c` + `#77a0a5` teal CTA) with crisp Dark Blitz preview & zero channel swap |
+
 ## Open Items / Notes
 
-- Host environment: Docker daemon is not running in this container (`DOCKER BLOCKED/OFF`); Node `v22.17.1` is installed (`.nvmrc` is `24.19.0`); `weston`/`sway`/`Xvfb` are not installed, while live Wayland (`wayland-0`), XWayland (`:1`), Intel `xe` hardware Vulkan (`libvulkan_intel.so`), and ImageMagick `import` are present.
+- **Remaining host/hardware verification items (cannot run locally inside this Linux Intel host without Windows / `flatpak-builder` / `snapcraft` / NVIDIA GPU):**
+  1. Push `desktop/` (`kriscamilleri/panino-desktop`) and `panino` (`feature/desktop-native-app`) to trigger the GitHub Actions `ubuntu-latest` + `windows-latest` MSVC CI matrix and confirm Windows MSVC static `cr-sqlite` build, `crsql_finalize()` NTFS file-deletion test, and `panino-desktop.exe` build.
+  2. Physical Windows 10/11 install test of WiX v4 `.msi` and NSIS `.exe` (`panino://` protocol launch, `.md` "Open with", DirectX 11 + DirectWrite HiDPI rendering, WinCred storage).
+  3. Physical Linux packaged install smoke of `sh.panino.Desktop.flatpak` (including NVIDIA host `org.freedesktop.Platform.GL.nvidia-*` check) and strict `core24` `.snap` (`gpu-2404`/`mesa-2404`, `password-manager-service`, `network-bind` loopback OAuth).
+- **Local host environment notes:** Docker daemon is off (`DOCKER BLOCKED/OFF`); Node `v22.17.1` installed; `libxkbcommon-x11-dev` symlink was absent on the host (resolved locally via `/tmp/panino-xkb-shim` linking to `/usr/lib/x86_64-linux-gnu/libxkbcommon-x11.so.0`; CI installs `libxkbcommon-x11-dev`).
+- **Non-blocking optional cleanup noted by `SA-Verifier`:** Prune 3 unused Cargo manifest deps (`anyhow`, `ashpd`, `dirs`) in `desktop/crates/panino-core/Cargo.toml` when convenient.
