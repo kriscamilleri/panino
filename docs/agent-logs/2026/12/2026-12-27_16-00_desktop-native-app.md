@@ -2,7 +2,7 @@
 
 - **Agent:** Antigravity (Lead Coordinator + Parallel Subagents + Read-Only `SA-Verifier`)
 - **Start:** 2026-12-27 16:00
-- **Status:** In progress (Wave 0 complete; Wave 1 in progress)
+- **Status:** In progress (Waves 0–1 complete; Wave 2 in progress)
 - **Branch:** `feature/desktop-native-app` (worktree `.worktrees/desktop-native-app`, branched from `develop` `39fcc89` + merged committed `feature/persistent-sessions` `7b67d32` without disturbing uncommitted work in the main checkout)
 - **Spec:** [`docs/specs/active/desktop-native-app.md`](../../../specs/active/desktop-native-app.md)
 
@@ -17,7 +17,7 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - [x] Moved `docs/specs/proposed/desktop-native-app.md` → `docs/specs/active/desktop-native-app.md` and initialized `ios/` submodule.
 - [x] Wave 0A (`panino`): Generalized native contract builder (`scripts/build-native-contract.mjs`, `desktop:contract` / `desktop:contract:check`), backward-compatible `shared/` hooks (`sourceLines`, `env.externalHeadingSlugs` / `env.headingSlugStartCounts`, `Intl.Collator` fallback), §6 backend/web prerequisites (GitHub desktop loopback OAuth, `GET /auth/config` + PKCE `POST /auth/desktop-handoff` / `desktop-complete` + `SignupForm.vue`, AI consent "Approve in Panino Desktop" link). Passed `SA-Verifier Wave 0A`.
 - [x] Gate 0.0 & Wave 0B (`desktop/`): Created private `kriscamilleri/panino-desktop` repo & mounted `desktop/` submodule, landed 4-crate workspace skeleton + CI matrix (`ubuntu-latest` + `windows-latest`), proved all 4 technical spikes (`panino-crsqlite-sys` static `cc::Build` + Rust `rlib`, `rquickjs` + native Rust `TextEncoder`/`Intl` shims + ≥64 KiB safe chunker, native `yrs` ↔ Node `yjs@13.6.32` cross-wire + IME rebase, `panino-preview-blitz` 512px BGRA strip tiles + Parley selection + `cx.drop_image` flat-VRAM GPUI test). Passed `SA-Verifier` **Gate 0.Verify**.
-- [ ] Wave 1 (`panino-core`): Complete headless core + Gate 1.Verify.
+- [x] Wave 1 (`panino-core`): Complete headless core (`DatabaseRegistry`, dual-cursor `SyncEngine` + 3-way merge + `SPACE_ALLOWED_COLUMNS`, all 7 repositories, `oo7`/WinCred/Argon2id-ChaCha20Poly1305 credentials, PKCE + loopback server, single-flight 401 refresh, full REST & `COLLAB-00`/`05` WS clients, 16 KB `DocumentIndex`, batched Advanced Search, scoped `ImageCache` + `< 1 MB` transcoder, 3 export / 5 import modes, modular `ai`/`github`/`odoo` add-on clients). Passed `SA-Verifier` **Gate 1.Verify**.
 - [ ] Wave 2 (`panino-desktop` Alpha): Shell, Workspace Layouts, Library Sidebar, Editor, Blitz Preview + Gate 2.Verify (incl. Layer 3 Light & Dark screenshots).
 - [ ] Wave 3: Power features (Styles, PDF, Diffs, Conflicts, Revisions, Templates, Globals, ToC, Image Manager, Import/Export) + Gate 3.Verify.
 - [ ] Wave 4: Shared Spaces, Live Yjs Collaboration, Server-Backed Add-ons (`ai`, `github`, `odoo`) + Gate 4.Verify.
@@ -38,6 +38,12 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - Implemented `panino-core::collab` (`yrs` `OffsetKind::Utf16`, 32-bit local client IDs in 64-bit `ClientID`, remote-origin deny-list for `UndoManager`, LF normalization, 64 KiB chunked inserts, `≤ 500 KiB` chunked `resendPending`, `< 40/sec` pacing, `StickyIndex` IME deferral/rebasing).
 - Implemented `panino-preview-blitz` (`BlitzPreviewEngine` with 3 bundled Panino TTF fonts, WOFF2→TTF `wuff`, Light/Dark `<style>` sheets + `customCSS` sanitization, 512px BGRA strip tiling + `BLITZ_PAINT_LOCK`, Parley multi-root selection, interactive hit-testing, `[data-source-line]` scroll sync) and GPUI `PreviewTileAtlas` (`cx.drop_image(..., Some(window))`).
 
+### Wave 1 (`panino-core`)
+- Implemented `db/` (`DatabaseRegistry` with `(ServerOrigin, DatabaseKey)` isolation, serialized `ManagedCrSqliteConnection`, fail-closed merge invalidation, Guest-to-Personal migration) and `sync/` (`SyncCursorStore` dual independent cursors, `<ver>.<seq>` slicing, `SPACE_ALLOWED_COLUMNS` filtering, QuickJS 3-way merge + `note_sync_base` + `note_conflicts` lock).
+- Implemented `repositories/` (`DocumentRepository`, `FolderRepository` with cycle detection & `duplicate_subtree`, `TagRepository`, `TemplateRepository`, `GlobalVariableRepository`, `StylePresetRepository` inheritance chain, `SettingsRepository` with non-clobbering `uiSettings` merge & `typewriter.desktop`).
+- Implemented `auth/` (`oo7` Linux / WinCred Windows / explicit 3-choice `HeadlessKeyringChoice` with Argon2id+ChaCha20Poly1305 `0600` encrypted fallback, RFC 7636 PKCE, `LoopbackCallbackServer`, single-flight 401 refresh, offline stay-signed-in, Guest mode, `DELETE /me`), `api/` (`PaninoApiClient` implementing `AuthedHttpClient`), and `ws/` (`COLLAB-00` v1 & `COLLAB-05` protocol + reconnect re-subscription).
+- Implemented `index/` (16 KB `DocumentIndex` + `PropertyPicker` metadata), `search/` (batched multi-workspace Advanced Search), `images/` (`(ServerOrigin, DatabaseKey, RenderGeneration)`-scoped `ImageCache` + off-thread `< 1 MB` transcoder), `import_export/` (all 3 export formats excluding local-only tables + all 5 import modes rejecting traversal/symlinks/zip bombs), and `addons/` (strictly isolated `ai`, `github`, `odoo` clients with `is_addon_active` gating & `ZeroizeOnDrop` secrets).
+
 ## Tests & Benchmarks
 
 ### Wave 0A (`SA-Verifier` PASS)
@@ -54,6 +60,11 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
   - Debug: `37.06 ms` end-to-end
   - Release: **`9.24 ms`** full end-to-end (~0.8 ms dirty chunk in QuickJS; budget `< 40 ms` / `< 3 ms`)
 - **Layer 2 Blitz PNG Visual Verification (`SA-Verifier` inspected):** `golden_light.png`, `golden_dark.png`, `odoo_table_light.png`, `odoo_table_dark.png` — all PASS (bundled fonts, Light/Dark contrast, BGRA channel accuracy, `.pn-table-wrap` horizontal scroll).
+
+### Wave 1 (`SA-Verifier` Gate 1.Verify PASS)
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS** (0 errors, 0 code warnings)
+- `cargo test --workspace --offline`: **PASS** (**119 passed, 0 failed**: `panino-core` 87, `panino-crsqlite-sys` 9, `panino-preview-blitz` 13, `panino-desktop` 1, vendored `crsql_*` 9)
+- Audited all 10 §5/Wave 1 invariants (`DatabaseKey`/`ServerOrigin`, dual cursors, `SPACE_ALLOWED_COLUMNS`, parameterized SQL, `note_conflicts` lock, fail-closed `sync_bit`, `oo7`/WinCred/Argon2id `0600`, single-flight 401 + PKCE loopback, 16 KB index + ZIP/traversal security, strict add-on isolation & secret redaction).
 
 ## Verified Screenshots (Layer 3)
 
