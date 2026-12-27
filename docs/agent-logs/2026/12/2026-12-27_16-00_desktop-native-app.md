@@ -2,7 +2,7 @@
 
 - **Agent:** Antigravity (Lead Coordinator + Parallel Subagents + Read-Only `SA-Verifier`)
 - **Start:** 2026-12-27 16:00
-- **Status:** In progress (Waves 0–3 complete; Wave 4 in progress)
+- **Status:** In progress (Waves 0–4 complete; Wave 5 in progress)
 - **Branch:** `feature/desktop-native-app` (worktree `.worktrees/desktop-native-app`, branched from `develop` `39fcc89` + merged committed `feature/persistent-sessions` `7b67d32` without disturbing uncommitted work in the main checkout)
 - **Spec:** [`docs/specs/active/desktop-native-app.md`](../../../specs/active/desktop-native-app.md)
 
@@ -20,7 +20,7 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - [x] Wave 1 (`panino-core`): Complete headless core (`DatabaseRegistry`, dual-cursor `SyncEngine` + 3-way merge + `SPACE_ALLOWED_COLUMNS`, all 7 repositories, `oo7`/WinCred/Argon2id-ChaCha20Poly1305 credentials, PKCE + loopback server, single-flight 401 refresh, full REST & `COLLAB-00`/`05` WS clients, 16 KB `DocumentIndex`, batched Advanced Search, scoped `ImageCache` + `< 1 MB` transcoder, 3 export / 5 import modes, modular `ai`/`github`/`odoo` add-on clients). Passed `SA-Verifier` **Gate 1.Verify**.
 - [x] Wave 2 (`panino-desktop` Alpha): Shell, Workspace Layouts, Library Sidebar, Editor, Blitz Preview, Layer 3 E2E runner + 9 full-window Light/Dark screenshots on Intel Vulkan GPU. Passed `SA-Verifier` **Gate 2.Verify**.
 - [x] Wave 3: Power features (Styles, PDF + capability-gated HTML preview, Diffs, Conflicts, Revisions, Templates, Globals, ToC + Stale ToC banner, Image Manager, 5-mode Import / 3-format Export) + 11/11 Layer 3 screenshots. Passed `SA-Verifier` **Gate 3.Verify**.
-- [ ] Wave 4: Shared Spaces, Live Yjs Collaboration, Server-Backed Add-ons (`ai`, `github`, `odoo`) + Gate 4.Verify.
+- [x] Wave 4: Shared Spaces, Live Yjs Collaboration (`COLLAB-05`), Modular Add-ons (`ai`, `github`, `odoo`), + 1:1 Panino Web UI styling parity pass (`frontend/src/assets/main.css`, `Navbar.vue`, `SubMenuBar.vue`, `BaseButton.vue`, `BaseModal.vue`, `SidebarWithResizer.vue`, `identityColor.js`) + 10/10 Layer 3 screenshots. Passed `SA-Verifier` **Gate 4.Verify**.
 - [ ] Wave 5: OS integrations, Hardware-Vulkan Flatpak + Strict Snap + Windows installer + Gate 5.Verify.
 
 ## Changes Made
@@ -58,6 +58,12 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - Implemented `image_manager/` & `import_export_ui/` (`(ServerOrigin, DatabaseKey)`-scoped Image Manager with deterministic `/images/<id>` usage counts, stats, 6 sorts, pagination, and bulk-delete in-use Document warning; 5-mode Import UI with `rfd::FileDialog::pick_folder()` directory portal for Mode 3 and symlink/traversal rejection + 3-format Export excluding local-only tables).
 - Clamped `render_modal_shell` height (`max_h(720px)` with pinned header & footer) and tightened responsive wrapping in `styles_ui` and `toc_ui` after Layer 3 visual inspection caught tall-modal & narrow-banner clipping.
 
+### Wave 4 (`panino-desktop` Shared Spaces, Live Collab, Add-ons & 1:1 Web UI Styling Parity)
+- Implemented `spaces_ui/` (Shared Spaces CRUD, scheduled deletion countdown + `cancel_scheduled_deletion`, two-step ownership transfer confirmation, members/invitations + `panino://invite/<token>` deep link validation + pending inbox, `wipe_local_space_data` finalizing & deleting Space CR-SQLite DB + purging Space `ImageCache` while preserving Personal, cross-DB copy/move transfers with hierarchical destination folder picker & scoped image copy, and atomic `RecoverableTransfersStore` + responsive banner).
+- Implemented `collab_ui/` (`COLLAB-05` session controller over `panino_core::collab`, IME preedit deferral & `StickyIndex` rebasing, soft-wrapped remote carets & translucent selection quads, overlapping participant avatar stack with `+N` overflow, live conflict-lock transition, and exact Panino Web COLLAB-03 8-hue 32-bit FNV-1a UTF-16 `identityColor.js` palette).
+- Implemented `addons_ui/` (`mod.rs`, `ai.rs`, `github.rs`, `odoo.rs` with zero cross-imports between sibling add-ons, strict `is_addon_active(id)` gating, AI `ZeroizeOnDrop` one-time revealed key & OAuth deep-link/paste consent, GitHub desktop loopback OAuth & live backup progress bar, Odoo write-only masked API key + expiry warning banner + Space-only Knowledge syncs + `≤ 25` batch resend cap).
+- **1:1 Panino Web UI Visual Parity Pass:** Aligned `ThemePalette` (`protocol.rs`), `BaseButton` / `BaseModal` / `.pn-input` (`settings/mod.rs`), `Navbar` / `SubMenuBar` (`workspace/mod.rs`), `Sidebar` / `TreeItem` (`sidebar/mod.rs`), `Editor` canvas (`editor/view.rs`), 4px split resizers (`main.rs`), and Dark Blitz Preview (`panino-preview-blitz/src/styles.rs`) directly to `frontend/src/assets/main.css` and Vue components (including Panino Web's exact `#151515`/`#1d1d1d`/`#242424`/`#2c2c2c` + `--pn-primary: #77a0a5` Dark palette, borderless ghost/danger buttons, `shadow-xl` modals with `×` close button, and `shadow-sm` inputs).
+
 ## Tests & Benchmarks
 
 ### Wave 0A (`SA-Verifier` PASS)
@@ -90,6 +96,11 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo test --workspace --offline`: **PASS** (**223 passed, 0 failed**: `panino-desktop` 103, `panino-core` 87, `panino-preview-blitz` 15, `panino-crsqlite-sys` 9, vendored `crsql_*` 9)
 - Audited all Wave 3 §5 security invariants (`ExactHtmlPreviewServer` 128-bit CSPRNG token + strict CSP + scoped `ImageCache` proxy + traversal rejection + TTL shutdown, Mode 3 directory portal + symlink rejection, transactional Global rename, confirmed starter seeding, per-region 3-way conflicts).
 
+### Wave 4 (`SA-Verifier` Gate 4.Verify PASS + 1:1 Web UI Parity Re-Verification)
+- `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS** (0 errors, 0 code warnings)
+- `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo test --workspace --offline`: **PASS** (**256 passed, 0 failed**: `panino-desktop` 136, `panino-core` 87, `panino-preview-blitz` 15, `panino-crsqlite-sys` 9, vendored `crsql_*` 9)
+- Audited all Wave 4 §5 invariants (local Space DB + `ImageCache` wipe, cross-DB transfer safety, Yjs `COLLAB-05` + IME `StickyIndex` rebase, zero cross-imports between `ai`/`github`/`odoo`, strict `is_addon_active` gating, write-only zeroized Odoo API key, `≤ 25` batch resend cap).
+
 ## Verified Screenshots (Layer 3)
 
 ### Gate 2 (`desktop/target/e2e-screenshots/gate2/`, `2660×1774` HiDPI on `Intel(R) Graphics (LNL) (Vulkan)`, seeded live local Panino backend on `:18082`) — `9/9 PASS`
@@ -119,6 +130,20 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 | 9 | `08_image_manager_dark.png` | 25.4 | **PASS** | Dark `Image Manager` parity with high-contrast dark amber in-use warning & `Used in 1 Document` badge |
 | 10 | `09_import_export_light.png` | 141.1 | **PASS** | Light `Import & Export` modal: 5 Import modes with Mode 3 (`Directory Portal`) active & XDG portal folder-picker guidance banner |
 | 11 | `10_templates_light.png` | 161.7 | **PASS** | Light `Template Manager`: template list, `Add Starter Templates...`, style/folder pickers, `Available Tokens` chips, pinned footer |
+
+### Gate 4 (`desktop/target/e2e-screenshots/gate4/`, `2660×1774` HiDPI on `Intel(R) Graphics (LNL) (Vulkan)`, seeded live local Panino backend on `:18084`, re-captured after 1:1 Panino Web UI styling pass) — `10/10 PASS`
+| # | Screenshot | Mean Lum | Status | Verified Visual Elements |
+|---|---|---:|---|---|
+| 1 | `01_spaces_manager_light.png` | 126.2 | **PASS** | Light `Shared Spaces` modal (`BaseModal` `shadow-xl` + borderless `×`), `Deletes in 13d 5h` badge, amber scheduled deletion banner + `Cancel Deletion` |
+| 2 | `02_spaces_manager_dark.png` | 23.1 | **PASS** | Panino Web Dark `#242424` modal + `--pn-primary` `#77a0a5` teal active tabs & Owner badges + warm `#3f2b14` amber deletion banner |
+| 3 | `03_space_transfer_light.png` | 128.1 | **PASS** | Light `Copy or Move Across Workspaces` modal: Copy/Move cards, workspace selector, hierarchical Destination Folder picker, image-copy notice |
+| 4 | `04_live_collab_light.png` | 212.0 | **PASS** | Panino Web Light 3-pane workspace (`bg-gray-100` Navbar/Sidebar, `bg-gray-50` SubMenuBar, `4px` resizers, `bg-gray-700` active folder), `AL`/`GH` avatar stack + `Live · 2 online`, Recoverable Transfers banner, remote carets & selection quads |
+| 5 | `05_live_collab_dark.png` | 34.2 | **PASS** | Panino Web Dark `#151515`/`#1d1d1d`/`#2c2c2c` + `--pn-primary` `#77a0a5` teal `Retry Transfer`, `AL`/`GH` COLLAB-03 identity colors, remote carets/quads, crisp `#151515` Blitz preview |
+| 6 | `06_addons_settings_light.png` | 111.1 | **PASS** | Light `Add-ons` modal (`3 offered by server · 3 active`): isolated AI, GitHub, and Odoo cards with `Active` badges & `Open Settings` |
+| 7 | `07_addon_ai_light.png` | 120.0 | **PASS** | Light `AI Agents & MCP` modal: `API Keys (1)` tab, `1 / 10 keys`, scope/space/expiry controls, active key `pn_ai_9f2a...` + borderless `Revoke` |
+| 8 | `08_addon_github_light.png` | 124.3 | **PASS** | Light `GitHub Backup` modal: `@kriscamilleri [Connected]`, loopback OAuth note, repo/branch/path, live `68% · uploading` progress bar |
+| 9 | `09_addon_odoo_light.png` | 136.4 | **PASS** | Light `Odoo Integration` modal: 4 tabs, amber `API Key Expiring Soon (8 days)` banner, masked `••••••••` write-only API key (`Configured`) |
+| 10 | `10_addon_odoo_dark.png` | 24.6 | **PASS** | Panino Web Dark `Odoo Integration` modal: `#77a0a5` teal active tab, `#2c2c2c` inset inputs, borderless red `Disconnect`, `#3f2b14`/`#ffbc5e` expiry warning |
 
 ## Open Items / Notes
 
