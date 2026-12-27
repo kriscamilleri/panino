@@ -2,7 +2,7 @@
 
 - **Agent:** Antigravity (Lead Coordinator + Parallel Subagents + Read-Only `SA-Verifier`)
 - **Start:** 2026-12-27 16:00
-- **Status:** In progress (Waves 0–1 complete; Wave 2 in progress)
+- **Status:** In progress (Waves 0–2 complete; Wave 3 in progress)
 - **Branch:** `feature/desktop-native-app` (worktree `.worktrees/desktop-native-app`, branched from `develop` `39fcc89` + merged committed `feature/persistent-sessions` `7b67d32` without disturbing uncommitted work in the main checkout)
 - **Spec:** [`docs/specs/active/desktop-native-app.md`](../../../specs/active/desktop-native-app.md)
 
@@ -18,7 +18,7 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - [x] Wave 0A (`panino`): Generalized native contract builder (`scripts/build-native-contract.mjs`, `desktop:contract` / `desktop:contract:check`), backward-compatible `shared/` hooks (`sourceLines`, `env.externalHeadingSlugs` / `env.headingSlugStartCounts`, `Intl.Collator` fallback), §6 backend/web prerequisites (GitHub desktop loopback OAuth, `GET /auth/config` + PKCE `POST /auth/desktop-handoff` / `desktop-complete` + `SignupForm.vue`, AI consent "Approve in Panino Desktop" link). Passed `SA-Verifier Wave 0A`.
 - [x] Gate 0.0 & Wave 0B (`desktop/`): Created private `kriscamilleri/panino-desktop` repo & mounted `desktop/` submodule, landed 4-crate workspace skeleton + CI matrix (`ubuntu-latest` + `windows-latest`), proved all 4 technical spikes (`panino-crsqlite-sys` static `cc::Build` + Rust `rlib`, `rquickjs` + native Rust `TextEncoder`/`Intl` shims + ≥64 KiB safe chunker, native `yrs` ↔ Node `yjs@13.6.32` cross-wire + IME rebase, `panino-preview-blitz` 512px BGRA strip tiles + Parley selection + `cx.drop_image` flat-VRAM GPUI test). Passed `SA-Verifier` **Gate 0.Verify**.
 - [x] Wave 1 (`panino-core`): Complete headless core (`DatabaseRegistry`, dual-cursor `SyncEngine` + 3-way merge + `SPACE_ALLOWED_COLUMNS`, all 7 repositories, `oo7`/WinCred/Argon2id-ChaCha20Poly1305 credentials, PKCE + loopback server, single-flight 401 refresh, full REST & `COLLAB-00`/`05` WS clients, 16 KB `DocumentIndex`, batched Advanced Search, scoped `ImageCache` + `< 1 MB` transcoder, 3 export / 5 import modes, modular `ai`/`github`/`odoo` add-on clients). Passed `SA-Verifier` **Gate 1.Verify**.
-- [ ] Wave 2 (`panino-desktop` Alpha): Shell, Workspace Layouts, Library Sidebar, Editor, Blitz Preview + Gate 2.Verify (incl. Layer 3 Light & Dark screenshots).
+- [x] Wave 2 (`panino-desktop` Alpha): Shell, Workspace Layouts, Library Sidebar, Editor, Blitz Preview, Layer 3 E2E runner + 9 full-window Light/Dark screenshots on Intel Vulkan GPU. Passed `SA-Verifier` **Gate 2.Verify**.
 - [ ] Wave 3: Power features (Styles, PDF, Diffs, Conflicts, Revisions, Templates, Globals, ToC, Image Manager, Import/Export) + Gate 3.Verify.
 - [ ] Wave 4: Shared Spaces, Live Yjs Collaboration, Server-Backed Add-ons (`ai`, `github`, `odoo`) + Gate 4.Verify.
 - [ ] Wave 5: OS integrations, Hardware-Vulkan Flatpak + Strict Snap + Windows installer + Gate 5.Verify.
@@ -44,6 +44,13 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - Implemented `auth/` (`oo7` Linux / WinCred Windows / explicit 3-choice `HeadlessKeyringChoice` with Argon2id+ChaCha20Poly1305 `0600` encrypted fallback, RFC 7636 PKCE, `LoopbackCallbackServer`, single-flight 401 refresh, offline stay-signed-in, Guest mode, `DELETE /me`), `api/` (`PaninoApiClient` implementing `AuthedHttpClient`), and `ws/` (`COLLAB-00` v1 & `COLLAB-05` protocol + reconnect re-subscription).
 - Implemented `index/` (16 KB `DocumentIndex` + `PropertyPicker` metadata), `search/` (batched multi-workspace Advanced Search), `images/` (`(ServerOrigin, DatabaseKey, RenderGeneration)`-scoped `ImageCache` + off-thread `< 1 MB` transcoder), `import_export/` (all 3 export formats excluding local-only tables + all 5 import modes rejecting traversal/symlinks/zip bombs), and `addons/` (strictly isolated `ai`, `github`, `odoo` clients with `is_addon_active` gating & `ZeroizeOnDrop` secrets).
 
+### Wave 2 (`panino-desktop` Alpha UI)
+- Enabled native Linux `wayland` + `x11` features on `gpui_platform` and aligned `oo7` to `async-std` (eliminating `ashpd` runtime conflicts).
+- Implemented `layouts/` & `workspace/` (`WorkspaceLayoutStore` with 4 built-in + custom synced `layout.preset.<uuid>` layouts, exact basis-point normalization, `60px` collapse, keyboard nudging, non-clobbering `uiSettings` merge, all-panes-hidden recovery guard, top navbar, View submenu, toasts) and `settings/` (Sign-In with Panino Cloud / Custom Server / Guest, Settings modal, Account Details, ToS, Delete Account, 3-choice Headless Linux Keyring prompt, Command Palette, Quick Capture).
+- Implemented `sidebar/`, `dashboard/`, `tags/`, and `search_ui/` (hierarchical folder tree with DnD cycle detection, List/Card views, pinned-first sorting, Light/Dark pastel `TAG_PALETTE` + multi-tag filter, Advanced Search + 10-operator `PropertyPicker`, Trash lifecycle, bulk selection).
+- Implemented `editor/` (`ropey::Rope` Markdown buffer with LF normalization & O(log N) UTF-8↔16 mapping, 6-field `typewriter.desktop`, `[[` & front-matter tag popovers, conflict-lock read-only guard, formatting toolbar, Stats bar, Document Info panel, clipboard/image insert helpers).
+- Implemented `preview/` & `e2e_harness/` (full Blitz Preview integration with `toggleTaskAt(..., expectedCount)`, `[data-source-line]` scroll sync, Parley multi-root selection + GPUI quad overlay, 1:1 `cx.drop_image` VRAM eviction, Light/Dark stylesheets, bundled font registration, and `--e2e-scenario`/`--screenshot-dir` automated Layer 3 X11+Vulkan capture & pixel sanity checker).
+
 ## Tests & Benchmarks
 
 ### Wave 0A (`SA-Verifier` PASS)
@@ -66,9 +73,25 @@ Build the complete native Windows & Linux desktop application (`panino-desktop`)
 - `cargo test --workspace --offline`: **PASS** (**119 passed, 0 failed**: `panino-core` 87, `panino-crsqlite-sys` 9, `panino-preview-blitz` 13, `panino-desktop` 1, vendored `crsql_*` 9)
 - Audited all 10 §5/Wave 1 invariants (`DatabaseKey`/`ServerOrigin`, dual cursors, `SPACE_ALLOWED_COLUMNS`, parameterized SQL, `note_conflicts` lock, fail-closed `sync_bit`, `oo7`/WinCred/Argon2id `0600`, single-flight 401 + PKCE loopback, 16 KB index + ZIP/traversal security, strict add-on isolation & secret redaction).
 
+### Wave 2 (`SA-Verifier` Gate 2.Verify PASS)
+- `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS** (0 errors, 0 code warnings)
+- `RUSTFLAGS="-L /tmp/panino-xkb-shim" cargo test --workspace --offline`: **PASS** (**168 passed, 0 failed**: `panino-desktop` 48 incl. 6 `#[gpui::test]`, `panino-core` 87, `panino-preview-blitz` 15, `panino-crsqlite-sys` 9, vendored `crsql_*` 9)
+- **2.16 MiB Document Editor Keystroke Latency Benchmark:** **`0.007 ms/keystroke`** (budget `< 5 ms/keystroke`).
+
 ## Verified Screenshots (Layer 3)
 
-*(Updated at Gates 2, 3, 4, and 5.)*
+### Gate 2 (`desktop/target/e2e-screenshots/gate2/`, `2660×1774` HiDPI on `Intel(R) Graphics (LNL) (Vulkan)`, seeded live local Panino backend on `:18082`) — `9/9 PASS`
+| # | Screenshot | Mean Lum | Status | Verified Visual Elements |
+|---|---|---:|---|---|
+| 1 | `01_signin_light.png` | 107.0 | **PASS** | Light modal scrim + crisp Sign-In dialog (`Custom Server` `http://127.0.0.1:18082`, `Sign In`/`Create Account`, ToS link) |
+| 2 | `02_signin_dark.png` | 19.4 | **PASS** | Dark Sign-In dialog with inverted high-contrast active tabs & dark background preview |
+| 3 | `03_layout_default_light.png` | 216.6 | **PASS** | 3-pane Default Light: Tag pills, Folder Tree, pinned Document, syntax-colored Editor + Stats bar, Blitz Preview with Playfair Display/Source Sans 3, uploaded blue/emerald/amber PNG chart (verified non-swapped BGRA), checklist, full 5-col `Sales Order S00421` table |
+| 4 | `04_layout_default_dark.png` | 30.7 | **PASS** | 3-pane Default Dark mirror: `#151515` preview, crisp borders, accurate chart colors, full Sales Order table |
+| 5 | `05_layout_live_writing_light.png` | 217.8 | **PASS** | 2-pane Live Writing (`30/70`, `Scroll Sync` badge) + pixel-aligned Parley multi-line blue selection quad overlay + JetBrains Mono Rust code block |
+| 6 | `06_layout_focus_dark.png` | 25.0 | **PASS** | Full-width Focus Dark + `Typewriter · Paragraph` (`TW 50%` centered active line band + dimmed context) + `[[Road` Document link popover |
+| 7 | `07_layout_reading_light.png` | 217.4 | **PASS** | 2-pane Reading Light (`25/75`) with centered prose, chart, table, and code block |
+| 8 | `08_search_property_picker_light.png` | 217.1 | **PASS** | Light Advanced Search (`Review has:checklist`) + `PropertyPicker` (7 keys, 10 operators) + highlighted matches |
+| 9 | `09_search_property_picker_dark.png` | 30.8 | **PASS** | Dark Advanced Search + `PropertyPicker` + amber-tinted match highlights + Dark Blitz preview |
 
 ## Open Items / Notes
 
