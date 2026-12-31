@@ -263,4 +263,42 @@ describe('Sync Poke Notification', () => {
             await Promise.all([closeWebSocket(wsA), closeWebSocket(wsC)]);
         }
     });
+
+    it('closes revoked session WebSockets with 1008 while keeping current session open', async () => {
+        const deviceA = await request(app)
+            .post('/login')
+            .send({ email: testUser.email, password: 'password123' })
+            .expect(200);
+        const deviceB = await request(app)
+            .post('/login')
+            .send({ email: testUser.email, password: 'password123' })
+            .expect(200);
+
+        const wsA = await openWebSocket(`ws://localhost:${WS_PORT + 1}?token=${deviceA.body.token}&siteId=${generateSiteId('a')}`);
+        const wsB = await openWebSocket(`ws://localhost:${WS_PORT + 1}?token=${deviceB.body.token}&siteId=${generateSiteId('b')}`);
+
+        try {
+            const bClosed = waitForEvent(wsB, 'close');
+            await request(app)
+                .post('/logout-all')
+                .set('Authorization', `Bearer ${deviceA.body.token}`)
+                .send({ keepCurrent: true })
+                .expect(200);
+
+            const [closeCode, closeReason] = await bClosed;
+            expect(closeCode).toBe(1008);
+            expect(closeReason.toString()).toContain('Session revoked');
+            expect(wsA.readyState).toBe(WebSocket.OPEN);
+
+            // Reconnecting with Device B's still-unexpired access JWT must also be refused at handshake
+            const wsBReconnect = new WebSocket(
+                `ws://localhost:${WS_PORT + 1}?token=${deviceB.body.token}&siteId=${generateSiteId('d')}`,
+            );
+            const [reconnectCode, reconnectReason] = await waitForEvent(wsBReconnect, 'close');
+            expect(reconnectCode).toBe(1008);
+            expect(reconnectReason.toString()).toContain('Session revoked');
+        } finally {
+            await Promise.all([closeWebSocket(wsA), closeWebSocket(wsB)]);
+        }
+    });
 });

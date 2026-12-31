@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { useAuthStore } from './authStore';
 import { DATABASE_KINDS, parseDatabaseKey } from '@/utils/databaseKey';
+import { fetchWithAuth } from '@/utils/authFetch';
 
 const isProd = import.meta.env.PROD;
 const API_URL = isProd ? '/api' : (import.meta.env.VITE_API_SERVICE_URL || 'http://localhost:8000');
@@ -50,12 +51,15 @@ export const useRevisionStore = defineStore('revisionStore', () => {
     return revisionDetailCache.value[selectedRevisionCacheKey.value] || null;
   });
 
-  function getAuthHeaders() {
+  function revisionFetch(url, options = {}) {
     const auth = useAuthStore();
-    return {
-      Authorization: `Bearer ${auth.token || ''}`,
-      'Content-Type': 'application/json',
-    };
+    return fetchWithAuth(auth, url, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+      },
+    });
   }
 
   function resetState() {
@@ -92,9 +96,7 @@ export const useRevisionStore = defineStore('revisionStore', () => {
         beforeId: reset ? null : lastCursor.value.beforeId,
       });
 
-      const response = await fetch(url, {
-        headers: getAuthHeaders(),
-      });
+      const response = await revisionFetch(url);
       const data = await response.json();
 
       if (!response.ok) {
@@ -141,9 +143,7 @@ export const useRevisionStore = defineStore('revisionStore', () => {
     selectedRevisionCacheKey.value = cacheKey;
 
     try {
-      const response = await fetch(revisionUrl(dbKey, noteId, `/${revisionId}`), {
-        headers: getAuthHeaders(),
-      });
+      const response = await revisionFetch(revisionUrl(dbKey, noteId, `/${revisionId}`));
       const data = await response.json();
 
       if (!response.ok) {
@@ -170,9 +170,8 @@ export const useRevisionStore = defineStore('revisionStore', () => {
 
     isActionLoading.value = true;
     try {
-      const response = await fetch(revisionUrl(dbKey, noteId), {
+      const response = await revisionFetch(revisionUrl(dbKey, noteId), {
         method: 'POST',
-        headers: getAuthHeaders(),
         body: JSON.stringify({}),
       });
       const data = await response.json();
@@ -194,9 +193,8 @@ export const useRevisionStore = defineStore('revisionStore', () => {
 
     isActionLoading.value = true;
     try {
-      const response = await fetch(revisionUrl(dbKey, noteId, `/${revisionId}/restore`), {
+      const response = await revisionFetch(revisionUrl(dbKey, noteId, `/${revisionId}/restore`), {
         method: 'POST',
-        headers: getAuthHeaders(),
         body: JSON.stringify(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
       });
       const data = await response.json();

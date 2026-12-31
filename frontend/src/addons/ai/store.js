@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref, watch } from 'vue';
 import { useAuthStore } from '@/store/authStore';
+import { fetchWithAuth } from '@/utils/authFetch';
 
 const IS_PROD = import.meta.env.PROD;
 const API_BASE = IS_PROD ? '/api' : (import.meta.env.VITE_API_SERVICE_URL || 'http://localhost:8000');
@@ -33,11 +34,10 @@ export const useAiAddonStore = defineStore('aiAddonStore', () => {
     watch(() => authStore.user?.id, () => reset());
 
     async function authFetch(path, options = {}) {
-        const response = await fetch(`${API_BASE}${BASE}${path}`, {
+        const response = await fetchWithAuth(authStore, `${API_BASE}${BASE}${path}`, {
             ...options,
             headers: {
                 ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-                Authorization: `Bearer ${authStore.token}`,
             },
         });
         let payload;

@@ -22,7 +22,7 @@ describe('authenticateToken middleware', () => {
     });
 
     it('should authenticate valid token in Authorization header', () => {
-        const token = jwt.sign({ user_id: 'test-user-123' }, JWT_SECRET);
+        const token = jwt.sign({ user_id: 'test-user-123', sid: 'session-1' }, JWT_SECRET);
         req.headers.authorization = `Bearer ${token}`;
         
         authenticateToken(req, res, next);
@@ -30,6 +30,7 @@ describe('authenticateToken middleware', () => {
         expect(next).toHaveBeenCalled();
         expect(req.user).toBeDefined();
         expect(req.user.user_id).toBe('test-user-123');
+        expect(req.user.sid).toBe('session-1');
         expect(res.status).not.toHaveBeenCalled();
     });
 
@@ -48,7 +49,7 @@ describe('authenticateToken middleware', () => {
         authenticateToken(req, res, next);
         
         expect(res.status).toHaveBeenCalledWith(401);
-        expect(res.json).toHaveBeenCalledWith({ error: 'Unauthorized: No token provided' });
+        expect(res.json).toHaveBeenCalledWith({ error: 'Unauthorized: No token provided', code: 'NO_TOKEN' });
         expect(next).not.toHaveBeenCalled();
     });
 
@@ -57,8 +58,8 @@ describe('authenticateToken middleware', () => {
         
         authenticateToken(req, res, next);
         
-        expect(res.status).toHaveBeenCalledWith(403);
-        expect(res.json).toHaveBeenCalledWith({ error: 'Forbidden: Invalid token' });
+        expect(res.status).toHaveBeenCalledWith(401);
+        expect(res.json).toHaveBeenCalledWith({ error: 'Unauthorized: Invalid token', code: 'INVALID_TOKEN' });
         expect(next).not.toHaveBeenCalled();
     });
 
@@ -72,7 +73,8 @@ describe('authenticateToken middleware', () => {
         
         authenticateToken(req, res, next);
         
-        expect(res.status).toHaveBeenCalledWith(403);
+        expect(res.status).toHaveBeenCalledWith(401);
+        expect(res.json).toHaveBeenCalledWith({ error: 'Unauthorized: Token expired', code: 'TOKEN_EXPIRED' });
         expect(next).not.toHaveBeenCalled();
     });
 

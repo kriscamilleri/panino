@@ -1,8 +1,15 @@
 # Workspace Layouts — Saved Pane Configurations and Dimensions
 
-> Status: proposed
+> Status: shipped
 > Created: 2026-12-27
-> Last updated: 2026-12-27
+> Shipped: 2026-12-31
+> Last updated: 2026-12-31
+> Implementation: `frontend/src/utils/workspaceLayouts.js`, `frontend/src/store/layoutStore.js`,
+> `frontend/src/store/uiStore.js`, `frontend/src/components/LayoutMenuButton.vue`,
+> `frontend/src/components/SubMenuBar.vue`, `frontend/src/pages/HomePage.vue`,
+> `frontend/src/components/SidebarWithResizer.vue`, `frontend/src/components/ContentArea.vue`,
+> `frontend/tests/unit/workspaceLayouts.test.js`, `frontend/tests/unit/layoutStore.test.js`,
+> `frontend/tests/unit/layoutMenuButton.test.js`, `frontend/tests/unit/subMenuBarViewMenu.test.js`
 
 ---
 

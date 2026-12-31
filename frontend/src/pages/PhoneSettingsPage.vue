@@ -58,6 +58,19 @@
                         </button>
                         <button
                             type="button"
+                            class="ph-row"
+                            :disabled="signingOutOthers || !syncStore.isOnline"
+                            data-testid="phone-settings-sign-out-others"
+                            @click="signOutOtherDevices"
+                        >
+                            <MonitorSmartphone
+                                class="h-5 w-5"
+                                aria-hidden="true"
+                            />
+                            <span class="ph-settings-grow">{{ signingOutOthers ? 'Signing out other devices…' : 'Sign out other devices' }}</span>
+                        </button>
+                        <button
+                            type="button"
                             class="ph-row ph-row-danger"
                             data-testid="phone-settings-sign-out"
                             @click="signOut"
@@ -405,6 +418,7 @@ const { canPrompt, installed, manualOnly, install } = usePwaInstall()
 
 const appVersion = import.meta.env.VITE_APP_VERSION || 'dev'
 const showManualInstall = ref(false)
+const signingOutOthers = ref(false)
 const addonsStore = useAddonsStore()
 const confirmingAddon = ref(null)
 
@@ -440,6 +454,24 @@ async function turnOffAddon(addon) {
 function goBack() {
     if (window.history.state?.back) router.back()
     else router.replace({ name: 'home' })
+}
+
+async function signOutOtherDevices() {
+    if (signingOutOthers.value) return
+    signingOutOthers.value = true
+    try {
+        const result = await authStore.logoutOtherDevices()
+        const count = Number(result?.revokedCount || 0)
+        if (count > 0) {
+            ui.addToast(`Signed out of ${count} other ${count === 1 ? 'device' : 'devices'}.`, 'success', 4000)
+        } else {
+            ui.addToast('No other active devices to sign out.', 'info', 4000)
+        }
+    } catch (error) {
+        ui.addToast(error.message || 'Could not sign out other devices.', 'error', 5000)
+    } finally {
+        signingOutOthers.value = false
+    }
 }
 
 async function signOut() {

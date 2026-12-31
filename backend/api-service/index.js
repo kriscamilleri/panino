@@ -10,6 +10,7 @@ import { WebSocketServer } from 'ws';
 // First: registers every add-on (routes, tables, hooks) before anything opens a database.
 import './addons/index.js';
 import { authRoutes, authenticateToken } from './auth.js';
+import { startSessionMaintenanceJob } from './sessions.js';
 import { syncRoutes } from './sync.js';
 import { imageRoutes, startImageOrphanPruneJob } from './image.js';
 import { pdfRoutes } from './pdf.js'; // Import the new route
@@ -40,6 +41,7 @@ if (process.env.NODE_ENV !== 'test') {
     startRevisionMaintenanceJob();
     startSpaceDeletionJob();
     startCollabRecoveryJob();
+    startSessionMaintenanceJob();
 }
 
 const PORT = process.env.PORT || 8000;
@@ -79,6 +81,35 @@ export function createApp() {
 
     // --- Routes ---
     // Public routes
+    app.get('/.well-known/apple-app-site-association', (_req, res) => {
+        const rawIds = process.env.APPLE_APP_IDS;
+        if (rawIds === 'none') {
+            return res.status(404).json({ error: 'Not configured' });
+        }
+        const appIDs = (rawIds || 'RGPS727ZTK.sh.panino.ios')
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean);
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        return res.json({
+            applinks: {
+                apps: [],
+                details: [
+                    {
+                        appIDs,
+                        components: [
+                            { '#': '/spaces/invitations/*' },
+                            { '#': '/verify-email/*' },
+                            { '#': '/reset-password/*' },
+                            { '#': '/addons/ai/authorize*' },
+                            { '#': '/doc/*' },
+                        ],
+                    },
+                ],
+            },
+        });
+    });
     app.use(signupRoutes);
     app.use(passwordResetRoutes);
     mountAddonWellKnown(app); // discovery documents fixed at the site root (OAuth metadata)

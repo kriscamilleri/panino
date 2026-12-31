@@ -22,7 +22,13 @@
         "./document-links": "./documentLinks.js",
         "./marker-blocks": "./markerBlocks.js",
         "./table-of-contents": "./tableOfContents.js",
-        "./tag-palette": "./tagPalette.js"
+        "./tag-palette": "./tagPalette.js",
+        "./schema-manifest": "./schemaManifest.js",
+        "./markdown-tasks": "./markdownTasks.js",
+        "./line-diff": "./lineDiff.js",
+        "./odoo-sale-order-layout": "./odooSaleOrderLayout.js",
+        "./odoo-sale-order-block": "./odooSaleOrderBlock.js",
+        "./ios-bridge": "./iosBridge.js"
     },
     "scripts": {
         "test": "vitest run"
