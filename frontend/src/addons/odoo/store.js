@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { useAuthStore } from '@/store/authStore';
+import { fetchWithAuth } from '@/utils/authFetch';
 
 const IS_PROD = import.meta.env.PROD;
 const API_BASE = IS_PROD ? '/api' : (import.meta.env.VITE_API_SERVICE_URL || 'http://localhost:8000');
@@ -22,12 +23,11 @@ export const useOdooStore = defineStore('odooStore', () => {
 
     async function authFetch(path, options = {}) {
         const authStore = useAuthStore();
-        const response = await fetch(`${API_BASE}${path}`, {
+        const response = await fetchWithAuth(authStore, `${API_BASE}${path}`, {
             ...options,
             headers: {
                 ...(options.body ? { 'Content-Type': 'application/json' } : {}),
                 ...(options.headers || {}),
-                Authorization: `Bearer ${authStore.token}`,
             },
         });
         let payload;

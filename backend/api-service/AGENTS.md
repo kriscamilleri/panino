@@ -12,7 +12,8 @@ All code lives under `backend/api-service/`. The entry point is `index.js`, whic
 | File | Responsibility | Auth |
 |------|---------------|------|
 | `index.js` | Express app factory, HTTP server, WebSocket server, route mounting | — |
-| `auth.js` | `POST /login`, `POST /refresh`, `GET /me`, `POST /me/password`, `authenticateToken` middleware | Mixed |
+| `auth.js` | `POST /login`, `POST /refresh` (refresh token + one-time legacy JWT upgrade), `POST /logout`, `POST /logout-all`, `GET /me`, `POST /me/password`, `authenticateToken` middleware | Mixed |
+| `sessions.js` | Persistent device sessions in `_users.db` (`sessions` table): short-lived access JWT signing (`sid`), hashed `pns_…` sliding refresh tokens, per-user cap (25), revocation, and daily pruning | — |
 | `signup.js` | `POST /signup` with Turnstile CAPTCHA verification | Public |
 | `passwordReset.js` | `POST /forgot-password`, `POST /reset-password` | Public |
 | `emailVerification.js` | "Verify my email": `POST /account/email-verification` mails a link to the account's stored address; `POST /account/email-verification/confirm` takes the token and must come from the same account's session. 404 unless shared spaces are enabled | Authenticated |
@@ -45,10 +46,10 @@ first — it defaults to a dry run and requires `--apply` to mutate anything.
 
 ## Authentication Pattern
 
-- JWT token with `{ user_id, sub, name, email }` payload, 7-day expiry.
-- Frontend stores token in `localStorage` as `jwt_token`.
-- Backend extracts from `Authorization: Bearer <token>` header, with fallback to `?token=<jwt>` query param (for `<img>` tags).
-- `authenticateToken` middleware sets `req.user = { user_id }`.
+- Short-lived access JWT with `{ user_id, sub, name, email, sid }` payload (default `1h` via `ACCESS_TOKEN_TTL`), backed by a sliding opaque refresh token (`pns_…`, default `180d` via `SESSION_REFRESH_TTL_DAYS`) stored hashed (SHA-256) in `_users.db` `sessions`.
+- Frontend stores `jwt_token` and `refresh_token` in `localStorage` and refreshes automatically before expiry / on `401`.
+- Backend extracts access JWT from `Authorization: Bearer <token>` header, with fallback to `?token=<jwt>` query param (for `<img>` tags); refresh tokens are accepted only in request bodies (`POST /refresh`, `POST /logout`).
+- `authenticateToken` middleware verifies the JWT statelessly (returning `401` on missing/expired/invalid tokens) and sets `req.user = { user_id, sid }`.
 - **Never trust `req.body.userId`** — always use `req.user.user_id` from the middleware.
 
 ---
@@ -56,7 +57,7 @@ first — it defaults to a dry run and requires `--apply` to mutate anything.
 ## Database Architecture
 
 Three database classes:
-1. **Auth DB** (`data/_users.db`) — single shared DB for `users` and `password_resets`. Access via `getAuthDb()`.
+1. **Auth DB** (`data/_users.db`) — single shared DB for `users`, `sessions`, `password_resets`, and `email_verifications`. Access via `getAuthDb()`.
 2. **Space metadata DB** (`data/_spaces.db`) — backend-only spaces, memberships, invites, and membership versions. Access via `getSpacesDb()`.
 3. **Content DBs** — personal `data/{uuid}.db` and shared `data/spaces/{uuid}.db`, addressed by canonical keys `user:<uuid>` and `space:<uuid>` through `getDb(dbKey)`. `getUserDb(userId)` remains a thin compatibility wrapper.
 

@@ -6,6 +6,7 @@ import { saveAs } from 'file-saver';
 import { useSyncStore } from './syncStore';
 import { useDocStore } from './docStore';
 import { useAuthStore } from './authStore';
+import { fetchWithAuth } from '../utils/authFetch';
 import { blobToBase64, replaceImageReferences } from '../utils/exportUtils';
 import { rewriteLinksForExport, rewriteLinksForImport } from '../utils/documentLinkPaths';
 import {
@@ -55,14 +56,16 @@ function normalizeZipEntryPath(value) {
  * Fetch all images from the server as { id, filename, mime_type, created_at, data }.
  * `data` is a base64 data-URL. Images that fail to download are silently skipped.
  */
-async function fetchAllImageData(images, token) {
+async function fetchAllImageData(images, authStoreOrToken) {
     const results = [];
     for (const img of images) {
         try {
             const url = buildImageUrl(img.id);
-            const response = await fetch(url, {
-                headers: { 'Authorization': `Bearer ${token}` }
-            });
+            const response = typeof authStoreOrToken === 'object' && authStoreOrToken !== null
+                ? await fetchWithAuth(authStoreOrToken, url)
+                : await fetch(url, {
+                    headers: { 'Authorization': `Bearer ${authStoreOrToken}` }
+                });
             if (!response.ok) continue;
             const blob = await response.blob();
             results.push({
@@ -226,17 +229,22 @@ export const useImportExportStore = defineStore('importExportStore', () => {
         });
     }
 
-    async function uploadImportedImage(blob, filename, token) {
+    async function uploadImportedImage(blob, filename, authStoreOrToken) {
         const formData = new FormData();
         formData.append('image', blob, filename);
 
-        const response = await fetch(buildImageUploadUrl(), {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${token}`,
-            },
-            body: formData,
-        });
+        const response = typeof authStoreOrToken === 'object' && authStoreOrToken !== null
+            ? await fetchWithAuth(authStoreOrToken, buildImageUploadUrl(), {
+                method: 'POST',
+                body: formData,
+            })
+            : await fetch(buildImageUploadUrl(), {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${authStoreOrToken}`,
+                },
+                body: formData,
+            });
 
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) {
@@ -310,7 +318,7 @@ export const useImportExportStore = defineStore('importExportStore', () => {
             try {
                 const data = await imageEntry.async('uint8array');
                 const uploadBlob = new Blob([data], { type: mimeType });
-                const payload = await uploadImportedImage(uploadBlob, filename, authStore.token);
+                const payload = await uploadImportedImage(uploadBlob, filename, authStore);
                 if (!payload?.id) {
                     throw new Error('Bundled image upload did not return an image id.');
                 }
@@ -425,16 +433,22 @@ export const useImportExportStore = defineStore('importExportStore', () => {
         return overwriteCandidates;
     }
 
-    async function createRevisionSnapshot(noteId, token) {
+    async function createRevisionSnapshot(noteId, authStoreOrToken) {
         const endpoint = IS_PRODUCTION ? `/api/notes/${noteId}/revisions` : `${API_URL}/notes/${noteId}/revisions`;
-        const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${token}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({}),
-        });
+        const response = typeof authStoreOrToken === 'object' && authStoreOrToken !== null
+            ? await fetchWithAuth(authStoreOrToken, endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+            })
+            : await fetch(endpoint, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${authStoreOrToken}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({}),
+            });
 
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) {
@@ -529,7 +543,7 @@ export const useImportExportStore = defineStore('importExportStore', () => {
         if (requiresGuaranteedRevisions && canGuaranteeRevisions) {
             await syncStore.sync();
             for (const note of overwriteCandidates) {
-                await createRevisionSnapshot(note.id, authStore.token);
+                await createRevisionSnapshot(note.id, authStore);
             }
         }
 
@@ -770,7 +784,7 @@ export const useImportExportStore = defineStore('importExportStore', () => {
 
                     totalBytes += imageFile.size;
                     validateImportLimits(index + 2, 0, totalBytes);
-                    const payload = await uploadImportedImage(imageFile, imageFile.name, authStore.token);
+                    const payload = await uploadImportedImage(imageFile, imageFile.name, authStore);
                     if (!payload?.id) {
                         throw new Error('image upload did not return an image id');
                     }
@@ -910,7 +924,7 @@ export const useImportExportStore = defineStore('importExportStore', () => {
 
         let imageData = [];
         if (authStore.isAuthenticated && images.length) {
-            imageData = await fetchAllImageData(images, authStore.token);
+            imageData = await fetchAllImageData(images, authStore);
         }
 
         const data = {
@@ -993,9 +1007,7 @@ export const useImportExportStore = defineStore('importExportStore', () => {
             for (const img of images) {
                 try {
                     const url = buildImageUrl(img.id);
-                    const response = await fetch(url, {
-                        headers: { 'Authorization': `Bearer ${authStore.token}` }
-                    });
+                    const response = await fetchWithAuth(authStore, url);
                     if (!response.ok) continue;
                     const blob = await response.blob();
                     const ext = (img.filename || '').split('.').pop() || 'bin';

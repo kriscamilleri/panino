@@ -247,4 +247,29 @@ describe('POST /reset-password', () => {
         expect(response.body).toHaveProperty('error');
         expect(response.body.error).toContain('6 characters');
     });
+
+    it('revokes all existing persistent sessions on password reset', async () => {
+        const loginA = await request(app)
+            .post('/login')
+            .send({ email: testUser.email, password: 'password123' })
+            .expect(200);
+        const loginB = await request(app)
+            .post('/login')
+            .send({ email: testUser.email, password: 'password123' })
+            .expect(200);
+
+        await request(app)
+            .post('/reset-password')
+            .send({ token: resetToken, newPassword: 'newpassword456' })
+            .expect(200);
+
+        await request(app)
+            .post('/refresh')
+            .send({ refreshToken: loginA.body.refreshToken })
+            .expect(401);
+        await request(app)
+            .post('/refresh')
+            .send({ refreshToken: loginB.body.refreshToken })
+            .expect(401);
+    });
 });

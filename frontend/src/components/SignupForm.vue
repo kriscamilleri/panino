@@ -22,9 +22,8 @@ const signupConfig = {
     submitText: 'Create account',
     loadingText: 'Creating account...',
     submitAction: async (formData, turnstileToken) => {
-        // Signup and then login
+        // Signup directly establishes the persistent session.
         await authStore.signup(formData.name, formData.email, formData.password, turnstileToken || '');
-        await authStore.login(formData.email, formData.password);
         router.push({ name: 'loading', params: { timestamp: Date.now() } });
     },
     showPasswordRequirements: true,
