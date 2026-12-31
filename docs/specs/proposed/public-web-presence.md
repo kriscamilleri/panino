@@ -87,7 +87,7 @@ Because Cloudflare Pages builds directly from the private `kriscamilleri/panino-
 
 ```text
 landing/                               # git submodule → github.com/kriscamilleri/panino-landing (private)
-├── site/                              # panino.sh (Astro + Tailwind + Pages Functions bridge)
+├── site/                              # panino.sh (Vue 3 + Vite SSG + Tailwind + Pages Functions bridge)
 │   ├── src/
 │   ├── public/                        # _headers, robots.txt, favicons, og-image.png, media/
 │   └── functions/                     # Legacy /api/*, /ws/*, /.well-known/* bridge to app.panino.sh
@@ -104,8 +104,9 @@ landing/                               # git submodule → github.com/kriscamill
 - Because `kriscamilleri/panino` is public (AGPL-3.0) and `kriscamilleri/panino-landing` is private, public clones and fork PRs do not need access to `landing/`; parent-repo CI skips submodule checks when `landing/` is uninitialized.
 
 #### Framework & Styling (`landing/site/`)
-- **Framework:** **Astro** (zero client JS shipped by default except the tiny hero media-switcher script + legacy hash redirector; native Markdown/MDX support for `synced/legal/terms.md` and `privacy.md`; built-in `@astrojs/sitemap`, image optimization to WebP/AVIF, and first-class Cloudflare Pages output).
-  - *Alternative:* Plain Vite multi-page static build (`index.html`, `terms/index.html`, `privacy/index.html`) with Tailwind CSS. Astro is preferred because it renders legal Markdown at build time, generates `sitemap.xml` automatically, and optimizes responsive images out of the box without adding client runtime weight.
+- **Framework:** **Vue 3 + Vite** (plain JavaScript ES modules — matching `frontend/` and VitePress in `docs-site/`, zero new framework to learn) with **build-time static prerendering** (`vite-ssg` or a lightweight Vite SSR prerender script using `vue/server-renderer`'s `renderToString` + `@unhead/vue`).
+  - Prerendering emits complete static HTML for every route (`dist/index.html`, `dist/compare/{bear,obsidian,joplin}/index.html`, `dist/terms/index.html`, `dist/privacy/index.html`) with per-route `<title>`, `<meta>`, canonical, OpenGraph, and JSON-LD baked directly into the HTML so search engines, social scrapers, and non-JS AI crawlers read full content on the first byte—then hydrates cleanly as standard Vue 3 for interactive controls (hero media switcher).
+  - Legal Markdown (`synced/legal/terms.md` and `privacy.md`) renders via `markdown-it` (already Panino's standard Markdown engine); `dist/sitemap.xml` and responsive WebP/AVIF media variants are emitted during the Vite build.
 - **Styling:** Tailwind CSS adhering strictly to Panino's visual system (`docs/architecture/ui-design-system.md`): crisp white (`#FFFFFF`) and gray-50 (`#F9FAFB`) surfaces, charcoal (`#1F2937` / `#111827`) primary controls, `#E5E7EB` hairline borders, `rounded-md` controls, `rounded-lg` containers, blue (`#2563EB`) reserved strictly for hyperlinks, and zero external web fonts (system font stack for instant text paint).
 
 ### 3.2 Approved Page Structure & Content Blueprint
@@ -159,7 +160,7 @@ landing/                               # git submodule → github.com/kriscamill
    - Right: `Docs`, `Patreon`, `Terms of Service`, `Privacy Policy`, `GitHub`, `Sign in`.
 
 ### 3.3 Retained Media Production Pipeline & Accessibility
-All 9 candidate assets are committed in [`docs/specs/proposed/public-web-presence/`](public-web-presence/). Before promoting them into `site/public/media/` (or Astro `src/assets/`):
+All 9 candidate assets are committed in [`docs/specs/proposed/public-web-presence/`](public-web-presence/). Before promoting them into `landing/site/public/media/`:
 
 1. **Safari / iOS Video Compatibility:** Transcode both `.webm` clips to H.264 `.mp4` (`yuv420p`, `-movflags +faststart`) and serve `<video>` with dual `<source>` tags (`.webm` first, `.mp4` second).
 2. **Reduced Motion (`prefers-reduced-motion: reduce`):** Do not autoplay videos when reduced motion is enabled; display the crisp `poster` frame with an explicit Play button overlay.
@@ -442,9 +443,9 @@ Moving the live SPA from `https://panino.sh` to `https://app.panino.sh` touches 
 | **SMTP & Emails** | `FRONTEND_URL=https://panino.sh` | `FRONTEND_URL=https://app.panino.sh` | Password resets, email verification, and Space invitations automatically emit `https://app.panino.sh/#/...` links; `SMTP_FROM="Panino <noreply@panino.sh>"` stays unchanged. |
 | **Repo & Brand Links** | `AuthForm.vue` & `TermsOfServicePage.vue` still link `pn-markdown-notes` | Update to `https://github.com/kriscamilleri/panino` + add link back to `https://panino.sh` and `https://docs.panino.sh` | Clean up in `frontend/` PR before cutover. |
 
-### 8.2 Legacy Hash Redirector (`site/src/layouts/BaseLayout.astro` `<head>`)
+### 8.2 Legacy Hash Redirector (`landing/site/index.html` `<head>`)
 ```html
-<script is:inline>
+<script>
   (function () {
     var h = window.location.hash || '';
     if (h === '#/terms' || h.indexOf('#/terms?') === 0) {
@@ -507,7 +508,7 @@ Because `panino.sh` and `docs.panino.sh` are hosted on **Cloudflare Pages**, the
 - [ ] Transcode retained `.webm` assets (`panina-recipe.webm`, `live-sync.webm`) to include H.264 `.mp4` fallbacks; capture `ios-native.png` from macOS Xcode Simulator.
 
 ### Phase 2 — Implement, Verify & Test `landing/` (`panino.sh` & `docs.panino.sh`)
-- [ ] Build `landing/site/` (Astro + Tailwind) implementing the exact approved layout (§3.2), dedicated `/compare/{bear,obsidian,joplin}` pages (§4.6), legal pages (`/terms`, `/privacy`), `llms.txt` (§4.5), legacy hash redirector (§8.2), Cloudflare Pages Functions bridge (§8.1), `_headers`, `robots.txt`, `sitemap.xml`, JSON-LD (`SoftwareApplication` + `FAQPage`), and OpenGraph cards.
+- [ ] Build `landing/site/` (Vue 3 + Vite with static prerendering + Tailwind) implementing the exact approved layout (§3.2), dedicated `/compare/{bear,obsidian,joplin}` pages (§4.6), legal pages (`/terms`, `/privacy`), `llms.txt` (§4.5), legacy hash redirector (§8.2), Cloudflare Pages Functions bridge (§8.1), `_headers`, `robots.txt`, `sitemap.xml`, JSON-LD (`SoftwareApplication` + `FAQPage`), and OpenGraph cards.
 - [ ] Build `landing/docs-site/` (VitePress) with User Guide, Migration & GDPR Guides, Self-Hosting, Add-ons/MCP, Public Changelog, REST API v1 OpenAPI reference (from `landing/synced/openapi.json`), and `llms.txt` / `llms-full.txt` / `.md` mirror generation.
 - [ ] Refresh root `README.md` and GitHub repository topics so off-site LLM grounding matches the current product (§4.6).
 - [ ] Add standalone CI verification (`landing/.github/workflows/ci.yml`): build, broken-link audit, SEO/meta/JSON-LD/sitemap/`llms.txt` assertions, Pages Functions unit tests, and desktop/tablet/mobile browser verification.
