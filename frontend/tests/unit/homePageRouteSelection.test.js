@@ -23,7 +23,14 @@ vi.mock('vue-router', () => ({
     useRoute: () => hoisted.route,
     useRouter: () => ({ replace: hoisted.replace, push: vi.fn() }),
 }))
-vi.mock('@/store/uiStore', () => ({ useUiStore: () => ({ addToast: vi.fn() }) }))
+vi.mock('@/store/uiStore', () => ({ useUiStore: () => ({ addToast: vi.fn(), showDocuments: true, showEditor: true, showPreview: true }) }))
+vi.mock('@/store/layoutStore', () => ({
+    useLayoutStore: () => ({
+        isEmptyWorkspace: false,
+        renderedDocumentsWidth: () => 33.33,
+        applyLayout: vi.fn(),
+    }),
+}))
 vi.mock('@/store/editorStore', () => ({ useEditorStore: () => ({}) }))
 vi.mock('@/store/globalVariablesStore', () => ({ useGlobalVariablesStore: () => ({ loadGlobals: hoisted.loadGlobals }) }))
 vi.mock('@/store/docStore', () => ({

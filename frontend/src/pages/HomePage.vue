@@ -22,9 +22,32 @@
         <Navbar />
         <SubMenuBar />
         <div ref="mainContent" class="flex flex-1 overflow-hidden" data-testid="homepage-main-content">
-            <SidebarWithResizer />
-            <DocumentNotAvailable v-if="route.params.fileId && docUnavailable" />
-            <ContentArea v-else />
+            <div
+                v-if="layoutStore.isEmptyWorkspace"
+                class="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center"
+                data-testid="workspace-empty-panes"
+            >
+                <p class="text-sm text-gray-500">All workspace panes are hidden.</p>
+                <BaseButton
+                    variant="secondary"
+                    data-testid="workspace-restore-default-layout"
+                    @click="layoutStore.applyLayout('builtin:default')"
+                >
+                    Restore Default layout
+                </BaseButton>
+            </div>
+            <template v-else>
+                <SidebarWithResizer />
+                <DocumentNotAvailable
+                    v-if="route.params.fileId && docUnavailable"
+                    :style="contentPaneStyle"
+                    class="min-w-0"
+                />
+                <ContentArea
+                    v-else-if="showContentArea"
+                    :style="contentPaneStyle"
+                />
+            </template>
         </div>
         <ImportModal :show="ui.showImportModal" @close="ui.closeImportModal()" @import-success="handleImportSuccess"
             data-testid="homepage-import-modal" />
@@ -46,8 +69,9 @@
 </template>
 
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import BaseButton from '@/components/BaseButton.vue'
 import Navbar from '@/components/Navbar.vue'
 import SubMenuBar from '@/components/SubMenuBar.vue'
 import SidebarWithResizer from '@/components/SidebarWithResizer.vue'
@@ -72,12 +96,14 @@ import { useViewport } from '@/composables/useViewport'
 import { useSheetRoute } from '@/composables/useSheetRoute'
 import { usePhoneSelection } from '@/composables/usePhoneSelection'
 import { useUiStore } from '@/store/uiStore'
+import { useLayoutStore } from '@/store/layoutStore'
 import { useDocStore } from '@/store/docStore'
 import { useEditorStore } from '@/store/editorStore'
 import { useGlobalVariablesStore } from '@/store/globalVariablesStore'
 import { STARTUP_WAIT_MS, locateDocument, usableDbKey } from '@/utils/routeDocument'
 
 const ui = useUiStore()
+const layoutStore = useLayoutStore()
 const docStore = useDocStore()
 const editorStore = useEditorStore()
 const globalVariablesStore = useGlobalVariablesStore()
@@ -85,6 +111,17 @@ const route = useRoute()
 const router = useRouter()
 // A `#/doc/<id>` address this device cannot open (§6.8 of the TOC and links spec).
 const docUnavailable = ref(false)
+
+const isDocumentOpen = computed(() => Boolean(route.params.fileId || docStore.selectedFileId))
+const showContentArea = computed(() => !isDocumentOpen.value || ui.showEditor || ui.showPreview)
+const contentPaneStyle = computed(() => {
+    if (!ui.showDocuments) {
+        return { flex: '1 1 0%', minWidth: '0px' }
+    }
+    const docsWeight = layoutStore.renderedDocumentsWidth(isDocumentOpen.value)
+    const contentWeight = Math.max(0.01, Math.round((100 - docsWeight) * 100) / 100)
+    return { flex: `${contentWeight} 1 0%`, minWidth: '0px' }
+})
 
 const { isPhone } = useViewport()
 const { activeSheet, sheetArg, closeSheet } = useSheetRoute()

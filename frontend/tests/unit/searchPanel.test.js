@@ -47,6 +47,14 @@ vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => route })
 vi.mock('@/store/docStore', () => ({ useDocStore: () => docStore }));
 vi.mock('@/store/syncStore', () => ({ useSyncStore: () => syncStore }));
 vi.mock('@/store/uiStore', () => ({ useUiStore: () => ui }));
+vi.mock('@/store/layoutStore', () => ({
+    useLayoutStore: () => ({
+        renderedDocumentsWidth: () => 33.33,
+        dragSidebar: vi.fn(() => ({ collapsed: false })),
+        nudgeSidebar: vi.fn(),
+        persistLocal: vi.fn(),
+    }),
+}));
 vi.mock('@/store/structureStore', () => ({ useStructureStore: () => structureStore }));
 vi.mock('@/store/spaceTransferStore', () => ({
     useSpaceTransferStore: () => ({ begin: vi.fn(), recoverable: [], loadRecoverable: vi.fn() }),
