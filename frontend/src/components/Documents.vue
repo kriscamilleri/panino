@@ -42,11 +42,20 @@
                 </BaseButton>
 
                 <BaseButton
-                    @click="showTemplatePicker = true"
-                    title="New from Template"
-                    data-testid="documents-new-from-template-button"
+                    :isActive="isCardView"
+                    @click="toggleViewMode"
+                    :title="isCardView ? 'Switch to Tree List View' : 'Switch to Card View'"
+                    :aria-label="isCardView ? 'Switch to Tree List View' : 'Switch to Card View'"
+                    data-testid="documents-view-mode-toggle"
                 >
-                    <FileText class="w-4 h-4" />
+                    <FolderTree
+                        v-if="isCardView"
+                        class="w-4 h-4"
+                    />
+                    <LayoutGrid
+                        v-else
+                        class="w-4 h-4"
+                    />
                 </BaseButton>
             </div>
         </div>
@@ -83,6 +92,36 @@
                 v-if="searchOpen"
                 @close="closeSearch"
             />
+            <div
+                v-else-if="isCardView"
+                class="sidebar-cards"
+                data-testid="documents-card-view"
+            >
+                <p
+                    v-if="cardSections.length === 0"
+                    class="px-2 py-6 text-center text-sm text-gray-500"
+                >No Documents yet.</p>
+                <section
+                    v-for="section in cardSections"
+                    :key="section.key"
+                    class="sidebar-card-section"
+                >
+                    <h3
+                        v-if="cardSections.length > 1"
+                        class="sidebar-card-section-label"
+                    >{{ section.label }}</h3>
+                    <div class="sidebar-card-stack">
+                        <NoteCard
+                            v-for="doc in section.docs"
+                            :key="`${doc.dbKey}:${doc.id}`"
+                            :doc="doc"
+                            variant="grid"
+                            :selected="docStore.selectedFileId === doc.id && docStore.selectedDbKey === doc.dbKey"
+                            @open="openCardDocument"
+                        />
+                    </div>
+                </section>
+            </div>
             <div
                 v-else
                 data-testid="documents-tree-normal"
@@ -167,40 +206,41 @@
             </div>
         </div>
 
+        <CreateDocumentModal
+            v-if="showCreateDocumentModal"
+            :current-folder-id="structureStore.selectedFolderId"
+            :database-key="structureStore.selectedDbKey || docStore.syncStore.personalDbKey"
+            @cancel="showCreateDocumentModal = false"
+            @created="onDocumentCreated"
+        />
+
         <PromptModal
-            v-if="showCreateModal"
+            v-if="showCreateFolderModalState"
             v-model="newItemName"
-            :title="`Create New ${createType}`"
-            :label="`${createType} name`"
-            :placeholder="'Enter ' + createType + ' name'"
+            title="Create New Folder"
+            label="Folder name"
+            placeholder="Enter Folder name"
             confirm-label="Create"
             data-testid="documents-create-modal"
             input-testid="documents-create-modal-input"
             cancel-testid="documents-create-modal-cancel"
             confirm-testid="documents-create-modal-confirm"
-            @confirm="confirmCreate"
-            @cancel="cancelCreate"
-        />
-
-        <TemplatePickerModal
-            v-if="showTemplatePicker"
-            :current-folder-id="structureStore.selectedFolderId"
-            :database-key="structureStore.selectedDbKey || docStore.syncStore.personalDbKey"
-            @close="showTemplatePicker = false"
-            @created="onNoteCreatedFromTemplate"
+            @confirm="confirmCreateFolder"
+            @cancel="cancelCreateFolder"
         />
     </div>
 </template>
 
 <script setup>
-import { computed, ref, nextTick, provide } from 'vue';
+import { computed, ref, nextTick, provide, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useDocStore } from '@/store/docStore';
 import { useUiStore } from '@/store/uiStore';
 import TreeItem from './TreeItem.vue'
 import BaseButton from './BaseButton.vue'
-import { Search, FilePlus, FolderPlus, FileText, ChevronDown, ChevronRight, User } from 'lucide-vue-next'
-import TemplatePickerModal from '@/components/TemplatePickerModal.vue'
+import NoteCard from '@/components/phone/NoteCard.vue'
+import CreateDocumentModal from '@/components/CreateDocumentModal.vue'
+import { Search, FilePlus, FolderPlus, LayoutGrid, FolderTree, ChevronDown, ChevronRight, User } from 'lucide-vue-next'
 import PromptModal from '@/components/PromptModal.vue'
 import { useStructureStore } from '@/store/structureStore'
 import { useSpaceTransferStore } from '@/store/spaceTransferStore'
@@ -210,6 +250,7 @@ import TagFilterResults from '@/components/tags/TagFilterResults.vue'
 import { useTagStore } from '@/store/tagStore'
 import SearchPanel from '@/components/SearchPanel.vue'
 import { useDesktopSearchState } from '@/composables/useDocumentSearch'
+import { sortDocuments } from '@/utils/homeView'
 
 const docStore = useDocStore()
 const ui = useUiStore();
@@ -217,6 +258,56 @@ const structureStore = useStructureStore()
 const transferStore = useSpaceTransferStore()
 const tagStore = useTagStore()
 const router = useRouter();
+
+const CARD_VIEW_LIMIT = 200
+const cardDocs = ref([])
+const isCardView = computed(() => ui.sidebarViewMode === 'cards')
+
+const cardSections = computed(() => {
+    const sorted = sortDocuments(cardDocs.value, ui.noteSort)
+    const pinned = sorted.filter((d) => d.isPinned)
+    const others = sorted.filter((d) => !d.isPinned)
+    const sections = []
+    if (pinned.length) sections.push({ key: 'pinned', label: 'Pinned', docs: pinned })
+    if (others.length) sections.push({ key: 'others', label: 'Others', docs: others })
+    return sections
+})
+
+async function refreshCards() {
+    if (!isCardView.value) return
+    if (typeof docStore.getRecentDocuments !== 'function') return
+    if (docStore.syncStore && docStore.syncStore.isInitialized === false) return
+    try {
+        cardDocs.value = await docStore.getRecentDocuments(CARD_VIEW_LIMIT, { sort: ui.noteSort })
+    } catch (err) {
+        console.error('[Documents] Failed to load card view documents:', err)
+    }
+}
+
+watch(
+    () => [
+        isCardView.value,
+        ui.noteSort,
+        docStore.contentVersion,
+        docStore.recentDocVersion,
+        docStore.syncStore?.isInitialized,
+        docStore.syncStore?.databases?.size,
+    ],
+    () => { void refreshCards() },
+    { immediate: true },
+)
+
+function toggleViewMode() {
+    if (typeof ui.toggleSidebarViewMode === 'function') {
+        ui.toggleSidebarViewMode()
+    } else {
+        ui.sidebarViewMode = isCardView.value ? 'list' : 'cards'
+    }
+}
+
+function openCardDocument(doc) {
+    router.push({ name: 'doc', params: { fileId: doc.id }, query: { dbKey: doc.dbKey } })
+}
 
 const rootItems = computed(() => docStore.rootItems)
 // Once there is a space, the personal Documents and folders sit under a
@@ -245,44 +336,37 @@ function closeSearch() {
 
 
 /* create-modal helpers */
-const showCreateModal = ref(false)
-const showTemplatePicker = ref(false)
-const createType = ref('')
+const showCreateDocumentModal = ref(false)
+const showCreateFolderModalState = ref(false)
 const newItemName = ref('')
-// PromptModal focuses its own input once mounted.
-function showCreateFileModal() { createType.value = 'Document'; showCreateModal.value = true }
-function showCreateFolderModal() { createType.value = 'Folder'; showCreateModal.value = true }
+function showCreateFileModal() { showCreateDocumentModal.value = true }
+function showCreateFolderModal() { showCreateFolderModalState.value = true }
 
-async function confirmCreate() {
+async function confirmCreateFolder() {
     if (!newItemName.value.trim()) return
 
     try {
-        let newItem;
-        if (createType.value === 'Document') {
-            newItem = await docStore.createFile(docStore.syncStore.personalDbKey, newItemName.value)
-            if (newItem && newItem.id) {
-                await nextTick() // Wait for DOM updates
-                router.push({ name: 'doc', params: { fileId: newItem.id }, query: { dbKey: newItem.dbKey } })
-            }
-        } else {
-            newItem = await docStore.createFolder(docStore.syncStore.personalDbKey, newItemName.value)
-            if (newItem && newItem.id) {
-                await nextTick()
-                router.push({ name: 'folder', params: { folderId: newItem.id }, query: { dbKey: newItem.dbKey } })
-            }
+        const newItem = await docStore.createFolder(docStore.syncStore.personalDbKey, newItemName.value)
+        if (newItem && newItem.id) {
+            await nextTick()
+            router.push({ name: 'folder', params: { folderId: newItem.id }, query: { dbKey: newItem.dbKey } })
         }
     } catch (error) {
-        console.error('Failed to create item:', error)
-        ui.addToast(`Failed to create ${createType.value.toLowerCase()}`)
+        console.error('Failed to create folder:', error)
+        ui.addToast('Failed to create folder')
     } finally {
-        cancelCreate()
+        cancelCreateFolder()
     }
 }
-function cancelCreate() { showCreateModal.value = false; newItemName.value = ''; createType.value = '' }
+function cancelCreateFolder() { showCreateFolderModalState.value = false; newItemName.value = '' }
 
-function onNoteCreatedFromTemplate(note) {
-    showTemplatePicker.value = false;
-    router.push({ name: 'doc', params: { fileId: note.id }, query: { dbKey: note.dbKey } });
+async function onDocumentCreated(note) {
+    showCreateDocumentModal.value = false;
+    if (note && note.id) {
+        await nextTick();
+        router.push({ name: 'doc', params: { fileId: note.id }, query: { dbKey: note.dbKey } });
+    }
+    void refreshCards();
 }
 
 /* misc */
@@ -309,3 +393,71 @@ async function handleRootDrop(e) {
     }
 }
 </script>
+
+<style scoped>
+/* Provide mobile NoteCard design tokens inside the desktop sidebar card view
+   so cards match mobile NoteCard.vue 1:1 in both Light and Dark themes. */
+.sidebar-cards {
+    --ph-ink: theme('colors.gray.900');
+    --ph-ink-2: theme('colors.gray.700');
+    --ph-muted: theme('colors.gray.500');
+    --ph-line: theme('colors.gray.200');
+    --ph-control-line: theme('colors.gray.300');
+    --ph-surface: theme('colors.white');
+    --ph-canvas: theme('colors.gray.50');
+    --ph-accent: theme('colors.gray.800');
+    --ph-accent-ink: theme('colors.white');
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+:global(html[data-theme='dark']) .sidebar-cards {
+    --ph-ink: var(--pn-text);
+    --ph-ink-2: #c6c6c6;
+    --ph-muted: var(--pn-text-muted);
+    --ph-line: var(--pn-border);
+    --ph-control-line: var(--pn-border);
+    --ph-surface: var(--pn-surface-elevated);
+    --ph-canvas: var(--pn-surface);
+    --ph-accent: var(--pn-primary);
+    --ph-accent-ink: var(--pn-surface);
+}
+
+.sidebar-card-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.sidebar-card-section-label {
+    padding: 0 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ph-muted);
+}
+
+.sidebar-card-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.sidebar-cards :deep(.ph-folder-chip) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: var(--ph-canvas);
+    color: var(--ph-muted);
+    font-size: 11px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+</style>

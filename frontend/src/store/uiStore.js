@@ -9,6 +9,9 @@ import { DEFAULT_SORT, normalizeSort } from "@/utils/homeView";
 /** Phone Home layouts. */
 export const HOME_LAYOUTS = ["grid", "list"];
 
+/** Desktop sidebar Documents view modes. */
+export const SIDEBAR_VIEW_MODES = ["list", "cards"];
+
 const pick = (value, allowed, fallback) => (allowed.includes(value) ? value : fallback);
 
 export const useUiStore = defineStore("uiStore", () => {
@@ -28,6 +31,8 @@ export const useUiStore = defineStore("uiStore", () => {
   const scrollSync = ref(false);
   // The sidebar's My Notes group (shown once there is a space), desktop and phone.
   const myNotesCollapsed = ref(false);
+  // Desktop sidebar Documents view mode ("list" tree vs mobile-style "cards").
+  const sidebarViewMode = ref("list");
   // Phone preferences (Settings → Notes).
   const homeLayout = ref("grid");
   const openNotesIn = ref(OPEN_IN_AUTO);
@@ -76,6 +81,7 @@ export const useUiStore = defineStore("uiStore", () => {
       navbarCollapsed: navbarCollapsed.value,
       scrollSync: scrollSync.value,
       myNotesCollapsed: myNotesCollapsed.value,
+      sidebarViewMode: sidebarViewMode.value,
       homeLayout: homeLayout.value,
       openNotesIn: openNotesIn.value,
       noteSort: noteSort.value,
@@ -111,6 +117,7 @@ export const useUiStore = defineStore("uiStore", () => {
         navbarCollapsed.value = settings.navbarCollapsed ?? false;
         scrollSync.value = settings.scrollSync ?? false;
         myNotesCollapsed.value = settings.myNotesCollapsed === true;
+        sidebarViewMode.value = pick(settings.sidebarViewMode, SIDEBAR_VIEW_MODES, "list");
         homeLayout.value = pick(settings.homeLayout, HOME_LAYOUTS, "grid");
         openNotesIn.value = pick(settings.openNotesIn, OPEN_NOTES_IN, OPEN_IN_AUTO);
         noteSort.value = normalizeSort(settings.noteSort);
@@ -137,6 +144,7 @@ export const useUiStore = defineStore("uiStore", () => {
     navbarCollapsed.value = false;
     scrollSync.value = false;
     myNotesCollapsed.value = false;
+    sidebarViewMode.value = "list";
     homeLayout.value = "grid";
     openNotesIn.value = OPEN_IN_AUTO;
     noteSort.value = { ...DEFAULT_SORT };
@@ -229,6 +237,7 @@ export const useUiStore = defineStore("uiStore", () => {
     navbarCollapsed,
     scrollSync,
     myNotesCollapsed,
+    sidebarViewMode,
     homeLayout,
     openNotesIn,
     noteSort,
@@ -259,6 +268,11 @@ export const useUiStore = defineStore("uiStore", () => {
     toggleNavbarCollapsed: () => toggleAndSave(navbarCollapsed),
     toggleScrollSync: () => toggleAndSave(scrollSync),
     toggleMyNotesCollapsed: () => toggleAndSave(myNotesCollapsed),
+    toggleSidebarViewMode: () => {
+      sidebarViewMode.value = sidebarViewMode.value === "cards" ? "list" : "cards";
+      saveSettingsToDB();
+    },
+    setSidebarViewMode: (value) => setPreference(sidebarViewMode, value, SIDEBAR_VIEW_MODES),
 
     toggleViewMenu: () => toggleMenu(showViewMenu),
     toggleActionBar: () => toggleMenu(showActionBar),
