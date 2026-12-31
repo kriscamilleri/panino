@@ -1,9 +1,10 @@
 # Persistent Sessions (Access + Refresh Tokens) — Spec
 
 > Short-lived access JWTs backed by long-lived, sliding, revocable refresh tokens so active devices stay signed in and syncing indefinitely without putting long-lived credentials in URLs.
-> Status: active (implemented, pending deployment)
+> Status: shipped
 > Created: 2026-12-24
-> Last updated: 2026-12-24 — confirmed decisions locked in (§10), implemented backend + frontend + tests + browser validation
+> Shipped: 2026-12-31
+> Last updated: 2026-12-31 — merged into develop and promoted to main
 > Implementation: `backend/api-service/sessions.js`, `backend/api-service/db.js` (`sessions`),
 > `backend/api-service/auth.js`, `backend/api-service/signup.js`, `backend/api-service/passwordReset.js`,
 > `backend/api-service/websocket.js`, `backend/api-service/index.js`,

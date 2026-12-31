@@ -2,7 +2,7 @@
 
 - **Agent:** Antigravity
 - **Started:** 2026-12-31 15:25 UTC+1
-- **Status:** Complete (verified and ready for develop/main promotion)
+- **Status:** Complete (merged to `develop` & promoted to `main`)
 
 ## Objective
 
@@ -39,6 +39,7 @@ Implement desktop Web Workspace Layouts per `docs/specs/active/workspace-layouts
 
 ## Tests
 
+### Feature branch (`feature/workspace-layouts`)
 - `npm run lint`: passed (0 errors, 0 warnings)
 - `npm run test:fe`: 128/128 test files, 1501/1501 tests passed
 - `npm --prefix frontend run build`: clean Vite production build (`3.95s`)
@@ -52,6 +53,13 @@ Implement desktop Web Workspace Layouts per `docs/specs/active/workspace-layouts
   - Narrow desktop `800×720`: `scrollWidth === clientWidth === 800` (zero horizontal overflow)
   - Phone `375×812`: no desktop layout menu rendered; `PhoneShell` intact
   - 0 uncaught page errors; light & dark menu screenshots visually inspected
+
+### Merged `develop` (`feature/persistent-sessions` + `feature/workspace-layouts`)
+- `npm run lint`: passed (0 errors, 0 warnings)
+- `npm run test:shared`: 17/17 test files, 224/224 tests passed
+- `npm run test:fe`: 129/129 test files, 1512/1512 tests passed
+- `npm --prefix frontend run build`: clean Vite production build (`3.87s`)
+- `npm run test:be` (Node 24 Docker image): 84/84 test files passed (1 skipped), 1327/1327 tests passed (1 skipped)
 
 ## Open Items / Notes
 
