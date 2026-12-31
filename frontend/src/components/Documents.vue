@@ -60,6 +60,15 @@
             </div>
         </div>
 
+        <!-- Google Keep-style inline quick capture ("Take a note…") -->
+        <InlineQuickCapture
+            v-if="!searchOpen && !tagStore.hasFilters && docStore.syncStore?.personalDbKey"
+            :database-key="structureStore.selectedDbKey || docStore.syncStore.personalDbKey"
+            :folder-id="structureStore.selectedFolderId"
+            @saved="refreshCards"
+            @open-doc="openCardDocument"
+        />
+
         <!-- Tag filters and search both replace the tree; an open search wins. -->
         <TagFilterBar v-if="!searchOpen" />
         <div
@@ -240,6 +249,7 @@ import TreeItem from './TreeItem.vue'
 import BaseButton from './BaseButton.vue'
 import NoteCard from '@/components/phone/NoteCard.vue'
 import CreateDocumentModal from '@/components/CreateDocumentModal.vue'
+import InlineQuickCapture from '@/components/InlineQuickCapture.vue'
 import { Search, FilePlus, FolderPlus, LayoutGrid, FolderTree, ChevronDown, ChevronRight, User } from 'lucide-vue-next'
 import PromptModal from '@/components/PromptModal.vue'
 import { useStructureStore } from '@/store/structureStore'
