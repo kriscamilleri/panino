@@ -38,6 +38,12 @@
                     <Eye class="w-4 h-4" /><span class="button-text">Preview</span>
                 </BaseButton>
 
+                <div class="separator" />
+
+                <LayoutMenuButton />
+
+                <div class="separator" />
+
                 <BaseButton
                     @click="goToStyles"
                     data-testid="submenu-view-styles"
@@ -507,6 +513,7 @@ import { useAddonsStore } from '@/store/addonsStore'
 import AddonActions from '@/components/addons/AddonActions.vue'
 import { useTagStore } from '@/store/tagStore'
 import TocMenuButton from '@/components/TocMenuButton.vue'
+import LayoutMenuButton from '@/components/LayoutMenuButton.vue'
 import BaseButton from '@/components/BaseButton.vue'
 import TypewriterMenuControls from '@/components/TypewriterMenuControls.vue'
 import {

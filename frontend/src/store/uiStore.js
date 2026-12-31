@@ -51,6 +51,9 @@ export const useUiStore = defineStore("uiStore", () => {
   const toasts = ref([]);
 
   let settingsLoaded = false;
+  // Registered by `layoutStore` to coordinate desktop pane visibility & workspace toggles
+  // locally without creating a circular Pinia import.
+  let layoutBridge = null;
 
   // --- Persistence ---
 
@@ -62,28 +65,38 @@ export const useUiStore = defineStore("uiStore", () => {
     };
   };
 
+  /**
+   * Persist only non-layout account preferences (`myNotesCollapsed`, `homeLayout`,
+   * `openNotesIn`, `noteSort`) to synced `uiSettings` using read-merge-write so
+   * any legacy desktop fields already stored in that row are preserved for older
+   * cached clients (docs/specs/active/workspace-layouts.md §6.4).
+   */
   const saveSettingsToDB = debounce(async () => {
     if (!settingsLoaded || !syncStore.isInitialized) return;
-    const settings = {
-      showDocuments: showDocuments.value,
-      showEditor: showEditor.value,
-      showPreview: showPreview.value,
-      showStats: showStats.value,
-      showMetadata: showMetadata.value,
-      editorMenuCollapsed: editorMenuCollapsed.value,
-      viewMenuCollapsed: viewMenuCollapsed.value,
-      toolsMenuCollapsed: toolsMenuCollapsed.value,
-      navbarCollapsed: navbarCollapsed.value,
-      scrollSync: scrollSync.value,
-      myNotesCollapsed: myNotesCollapsed.value,
-      homeLayout: homeLayout.value,
-      openNotesIn: openNotesIn.value,
-      noteSort: noteSort.value,
-    };
     try {
+      const existingRows = await syncStore.personalRepository().execute(
+        `SELECT value FROM settings WHERE id = 'uiSettings'`,
+      );
+      let existing = {};
+      const raw = existingRows?.[0]?.value;
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") existing = parsed;
+        } catch {
+          existing = {};
+        }
+      }
+      const merged = {
+        ...existing,
+        myNotesCollapsed: myNotesCollapsed.value,
+        homeLayout: homeLayout.value,
+        openNotesIn: openNotesIn.value,
+        noteSort: noteSort.value,
+      };
       await syncStore.personalRepository().exec(
         `INSERT OR REPLACE INTO settings (id, value) VALUES (?, ?)`,
-        ["uiSettings", JSON.stringify(settings)],
+        ["uiSettings", JSON.stringify(merged)],
       );
     } catch (err) {
       console.error("[uiStore] Failed to save UI settings:", err);
@@ -96,50 +109,47 @@ export const useUiStore = defineStore("uiStore", () => {
       const results = await syncStore.personalRepository().execute(
         `SELECT value FROM settings WHERE id = 'uiSettings'`,
       );
-      // CORRECTED: Access the first element of the array directly
       const row = results[0];
       if (row && row.value) {
         const settings = JSON.parse(row.value);
-        showDocuments.value = settings.showDocuments ?? true;
-        showEditor.value = settings.showEditor ?? true;
-        showPreview.value = settings.showPreview ?? true;
-        showStats.value = settings.showStats ?? false;
-        showMetadata.value = settings.showMetadata ?? false;
-        editorMenuCollapsed.value = settings.editorMenuCollapsed ?? false;
-        viewMenuCollapsed.value = settings.viewMenuCollapsed ?? false;
-        toolsMenuCollapsed.value = settings.toolsMenuCollapsed ?? false;
-        navbarCollapsed.value = settings.navbarCollapsed ?? false;
-        scrollSync.value = settings.scrollSync ?? false;
         myNotesCollapsed.value = settings.myNotesCollapsed === true;
         homeLayout.value = pick(settings.homeLayout, HOME_LAYOUTS, "grid");
         openNotesIn.value = pick(settings.openNotesIn, OPEN_NOTES_IN, OPEN_IN_AUTO);
         noteSort.value = normalizeSort(settings.noteSort);
       } else {
-        resetToDefaults();
+        resetNonLayoutDefaults();
       }
     } catch (err) {
       console.error("[uiStore] Failed to load UI settings:", err);
-      resetToDefaults();
+      resetNonLayoutDefaults();
     } finally {
       settingsLoaded = true;
     }
   }
 
-  function resetToDefaults() {
-    showDocuments.value = true;
-    showEditor.value = true;
-    showPreview.value = true;
-    showStats.value = false;
-    showMetadata.value = false;
-    editorMenuCollapsed.value = false;
-    viewMenuCollapsed.value = false;
-    toolsMenuCollapsed.value = false;
-    navbarCollapsed.value = false;
-    scrollSync.value = false;
+  function resetNonLayoutDefaults() {
     myNotesCollapsed.value = false;
     homeLayout.value = "grid";
     openNotesIn.value = OPEN_IN_AUTO;
     noteSort.value = { ...DEFAULT_SORT };
+  }
+
+  function registerLayoutBridge(bridge) {
+    layoutBridge = bridge;
+  }
+
+  /** Atomically apply desktop pane visibility and workspace toggles from `layoutStore`. */
+  function applyWorkspaceState(state = {}) {
+    if ("showDocuments" in state) showDocuments.value = Boolean(state.showDocuments);
+    if ("showEditor" in state) showEditor.value = Boolean(state.showEditor);
+    if ("showPreview" in state) showPreview.value = Boolean(state.showPreview);
+    if ("showStats" in state) showStats.value = Boolean(state.showStats);
+    if ("showMetadata" in state) showMetadata.value = Boolean(state.showMetadata);
+    if ("scrollSync" in state) scrollSync.value = Boolean(state.scrollSync);
+    if ("navbarCollapsed" in state) navbarCollapsed.value = Boolean(state.navbarCollapsed);
+    if ("viewMenuCollapsed" in state) viewMenuCollapsed.value = Boolean(state.viewMenuCollapsed);
+    if ("editorMenuCollapsed" in state) editorMenuCollapsed.value = Boolean(state.editorMenuCollapsed);
+    if ("toolsMenuCollapsed" in state) toolsMenuCollapsed.value = Boolean(state.toolsMenuCollapsed);
   }
 
   /** Set a validated phone preference and persist it with the other UI settings. */
@@ -172,10 +182,26 @@ export const useUiStore = defineStore("uiStore", () => {
 
   // --- Actions ---
 
-  // Persisted Toggles
+  // Persisted Non-Layout Toggles (synced to `uiSettings`)
   const toggleAndSave = (prop) => {
     prop.value = !prop.value;
     saveSettingsToDB();
+  };
+
+  // Device-local desktop pane toggles (coordinated by `layoutStore`, never written to `uiSettings`)
+  const togglePane = (paneKey, prop) => {
+    const next = !prop.value;
+    if (layoutBridge?.setPaneVisible) {
+      layoutBridge.setPaneVisible(paneKey, next);
+    } else {
+      prop.value = next;
+    }
+  };
+
+  // Device-local desktop workspace toggles (persisted via `layoutStore`, never written to `uiSettings`)
+  const toggleWorkspaceFlag = (prop) => {
+    prop.value = !prop.value;
+    layoutBridge?.onWorkspaceToggleChanged?.();
   };
 
   // Transient Menu Toggles
@@ -248,16 +274,18 @@ export const useUiStore = defineStore("uiStore", () => {
 
     // Actions
     loadSettingsFromDB,
-    toggleDocuments: () => toggleAndSave(showDocuments),
-    toggleEditor: () => toggleAndSave(showEditor),
-    togglePreview: () => toggleAndSave(showPreview),
-    toggleStats: () => toggleAndSave(showStats),
-    toggleMetadata: () => toggleAndSave(showMetadata),
-    toggleEditorMenuCollapsed: () => toggleAndSave(editorMenuCollapsed),
-    toggleViewMenuCollapsed: () => toggleAndSave(viewMenuCollapsed),
-    toggleToolsMenuCollapsed: () => toggleAndSave(toolsMenuCollapsed),
-    toggleNavbarCollapsed: () => toggleAndSave(navbarCollapsed),
-    toggleScrollSync: () => toggleAndSave(scrollSync),
+    registerLayoutBridge,
+    applyWorkspaceState,
+    toggleDocuments: () => togglePane("documents", showDocuments),
+    toggleEditor: () => togglePane("editor", showEditor),
+    togglePreview: () => togglePane("preview", showPreview),
+    toggleStats: () => toggleWorkspaceFlag(showStats),
+    toggleMetadata: () => toggleWorkspaceFlag(showMetadata),
+    toggleEditorMenuCollapsed: () => toggleWorkspaceFlag(editorMenuCollapsed),
+    toggleViewMenuCollapsed: () => toggleWorkspaceFlag(viewMenuCollapsed),
+    toggleToolsMenuCollapsed: () => toggleWorkspaceFlag(toolsMenuCollapsed),
+    toggleNavbarCollapsed: () => toggleWorkspaceFlag(navbarCollapsed),
+    toggleScrollSync: () => toggleWorkspaceFlag(scrollSync),
     toggleMyNotesCollapsed: () => toggleAndSave(myNotesCollapsed),
 
     toggleViewMenu: () => toggleMenu(showViewMenu),

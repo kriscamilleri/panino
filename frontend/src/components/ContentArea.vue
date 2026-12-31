@@ -1,11 +1,12 @@
 <template>
     <div
-        class="flex flex-1 overflow-hidden flex-row"
+        ref="containerRef"
+        class="flex flex-1 min-w-0 overflow-hidden flex-row"
         data-testid="content-area-container"
     >
         <template v-if="docStore.selectedFolderId && !docStore.selectedFileId">
             <div
-                class="flex-1 overflow-hidden"
+                class="flex-1 min-w-0 overflow-hidden"
                 data-testid="content-area-folder-preview"
             >
                 <FolderPreview
@@ -17,7 +18,7 @@
 
         <template v-else-if="!docStore.selectedFolderId && !docStore.selectedFileId">
             <div
-                class="flex-1 overflow-hidden"
+                class="flex-1 min-w-0 overflow-hidden"
                 data-testid="content-area-recent-docs"
             >
                 <FolderPreview
@@ -29,13 +30,13 @@
 
         <template v-else>
             <!-- Desktop only: phones open a Document in PhoneEditor instead. -->
-            <div class="flex flex-1 h-full overflow-hidden flex-row">
-                <div class="flex flex-row flex-1 overflow-hidden">
+            <div class="flex flex-1 min-w-0 h-full overflow-hidden flex-row">
+                <div class="flex flex-row flex-1 min-w-0 overflow-hidden">
                     <template v-if="ui.showEditor">
                         <div
                             ref="editorPaneRef"
-                            :style="{ width: editorWidth + 'px' }"
-                            class="w-full flex-shrink-0 overflow-hidden order-1"
+                            :style="editorPaneStyle"
+                            class="min-w-0 overflow-hidden order-1"
                             data-testid="content-area-editor-pane"
                         >
                             <div class="h-full overflow-y-auto p-0">
@@ -45,8 +46,16 @@
 
                         <div
                             v-if="ui.showPreview"
-                            class="w-1 cursor-col-resize bg-gray-200 hover:bg-blue-300 active:bg-blue-400 order-1"
+                            role="separator"
+                            aria-orientation="vertical"
+                            tabindex="0"
+                            aria-label="Resize Editor and Preview panes"
+                            :aria-valuenow="editorSharePct"
+                            aria-valuemin="10"
+                            aria-valuemax="90"
+                            class="w-1 shrink-0 cursor-col-resize bg-gray-200 hover:bg-gray-400 active:bg-gray-500 focus-visible:outline-none focus-visible:bg-gray-500 order-1"
                             @mousedown="startEditorResize($event)"
+                            @keydown="onResizerKeydown"
                             data-testid="content-area-editor-resizer"
                         ></div>
                     </template>
@@ -54,7 +63,8 @@
                     <div
                         v-if="ui.showPreview"
                         ref="previewPaneRef"
-                        class="w-full flex-1 overflow-hidden order-2"
+                        :style="previewPaneStyle"
+                        class="min-w-0 overflow-hidden order-2"
                         data-testid="content-area-preview-pane"
                     >
                         <div class="h-full overflow-y-auto p-4">
@@ -68,24 +78,45 @@
 </template>
 
 <script setup>
-import { ref, onUnmounted, watch, nextTick, provide } from 'vue'
+import { computed, ref, onUnmounted, watch, nextTick, provide } from 'vue'
 import { useRoute } from 'vue-router'
 import { useDocStore } from '@/store/docStore'
 import { useUiStore } from '@/store/uiStore'
+import { useLayoutStore } from '@/store/layoutStore'
 import { useEditorStore } from '@/store/editorStore'
 import { useDraftStore } from '@/store/draftStore'
 import { useGlobalVariablesStore } from '@/store/globalVariablesStore'
 import { headingOffset } from '@/utils/editorLinks'
+import { RESIZER_WIDTH_PX } from '@/utils/workspaceLayouts'
 import FolderPreview from '@/components/FolderPreview.vue'
 import Editor from '@/components/Editor.vue'
 import Preview from '@/components/Preview.vue'
 
 const docStore = useDocStore()
 const ui = useUiStore()
+const layoutStore = useLayoutStore()
 const route = useRoute()
 const editorStore = useEditorStore()
 const draftStore = useDraftStore()
 const globalVariablesStore = useGlobalVariablesStore()
+
+const editorPaneStyle = computed(() => {
+    if (!ui.showEditor) return {}
+    if (!ui.showPreview) return { flex: '1 1 0%', minWidth: '0px' }
+    return { flex: `${layoutStore.panes.editor.width} 1 0%`, minWidth: '0px' }
+})
+
+const previewPaneStyle = computed(() => {
+    if (!ui.showPreview) return {}
+    if (!ui.showEditor) return { flex: '1 1 0%', minWidth: '0px' }
+    return { flex: `${layoutStore.panes.preview.width} 1 0%`, minWidth: '0px' }
+})
+
+const editorSharePct = computed(() => {
+    const sum = layoutStore.panes.editor.width + layoutStore.panes.preview.width
+    if (sum <= 0) return 50
+    return Math.round((layoutStore.panes.editor.width / sum) * 100)
+})
 
 // Arriving at a heading with the Preview hidden: put the editor's caret on the
 // heading's line instead (the Preview scrolls itself when it shows).
@@ -111,11 +142,12 @@ watch(
     { immediate: true },
 )
 
-// Editor resizing
-const editorWidth = ref(500)
+// Editor/Preview resizing
+const containerRef = ref(null)
 const isResizing = ref(false)
-const startX = ref(0)
-const startWidth = ref(0)
+let startX = 0
+let startEditorPx = 0
+let didCollapseDuringDrag = false
 const editorRef = ref(null)
 
 // Scroll sync
@@ -190,10 +222,17 @@ watch(
     { immediate: true }
 )
 
+function measureContentAreaWidthPx() {
+    const el = containerRef.value || document.querySelector('[data-testid="content-area-container"]')
+    if (!el) return 900
+    return Math.max(1, el.clientWidth - RESIZER_WIDTH_PX)
+}
+
 function startEditorResize(event) {
     isResizing.value = true
-    startX.value = event.pageX
-    startWidth.value = editorWidth.value
+    didCollapseDuringDrag = false
+    startX = event.pageX
+    startEditorPx = editorPaneRef.value?.getBoundingClientRect?.().width ?? 450
 
     document.addEventListener('mousemove', handleMouseMove)
     document.addEventListener('mouseup', stopResize)
@@ -202,43 +241,34 @@ function startEditorResize(event) {
 
 function handleMouseMove(event) {
     if (!isResizing.value) return
+    const diff = event.pageX - startX
+    const pointerEditorPx = startEditorPx + diff
+    const contentAreaWidthPx = measureContentAreaWidthPx()
 
-    const container = getContentContainer()
-    if (!container) return
-    const containerWidth = container.clientWidth
-
-    const documentsWidth = ui.showDocuments ? 300 + 4 : 0
-    const availableWidth = containerWidth - documentsWidth
-
-    const diff = event.pageX - startX.value
-    const newWidth = startWidth.value + diff
-
-    // If user shrinks to 0 => hide editor
-    if (newWidth <= 0) {
-        ui.showEditor = false
+    const res = layoutStore.dragEditorPreview(contentAreaWidthPx, pointerEditorPx, { commit: false })
+    if (res.collapsedPane) {
+        didCollapseDuringDrag = true
         stopResize()
-    }
-    // If user grows editor too large => hide preview
-    else if (newWidth >= availableWidth - 5) {
-        editorWidth.value = availableWidth
-        ui.showPreview = false
-    } else {
-        editorWidth.value = newWidth
-        if (!ui.showPreview) {
-            ui.showPreview = true
-        }
     }
 }
 
 function stopResize() {
+    if (!isResizing.value) return
     isResizing.value = false
     document.removeEventListener('mousemove', handleMouseMove)
     document.removeEventListener('mouseup', stopResize)
     document.body.style.userSelect = ''
+    if (!didCollapseDuringDrag) {
+        layoutStore.persistLocal()
+    }
 }
 
-function getContentContainer() {
-    return document.querySelector('[data-testid="content-area-container"]')
+function onResizerKeydown(event) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    const step = event.shiftKey ? 5 : 2
+    const delta = event.key === 'ArrowLeft' ? -step : step
+    layoutStore.nudgeEditorPreview(delta, measureContentAreaWidthPx())
 }
 
 onUnmounted(() => {

@@ -1,8 +1,8 @@
 # Workspace Layouts — Saved Pane Configurations and Dimensions
 
-> Status: proposed
+> Status: active
 > Created: 2026-12-27
-> Last updated: 2026-12-27
+> Last updated: 2026-12-31
 
 ---
 

@@ -2,8 +2,9 @@
     <!-- Only render if the documents sidebar is toggled on -->
     <template v-if="ui.showDocuments">
         <div
-            :style="{ width: documentsWidth + 'px' }"
-            class="flex-shrink-0 workspace-chrome bg-gray-100 border-r overflow-hidden relative"
+            ref="sidebarRef"
+            :style="{ flex: `${renderedWidth} 1 0%`, minWidth: '0px' }"
+            class="min-w-0 workspace-chrome bg-gray-100 border-r overflow-hidden relative"
             data-testid="sidebar-container"
         >
             <div class="h-full overflow-y-auto p-4 pb-12">
@@ -24,33 +25,61 @@
 
         <!-- Resizer handle -->
         <div
-            class="w-1 cursor-col-resize bg-gray-200 hover:bg-blue-300 active:bg-blue-400"
+            v-if="showResizer"
+            role="separator"
+            aria-orientation="vertical"
+            tabindex="0"
+            aria-label="Resize Documents pane"
+            :aria-valuenow="Math.round(renderedWidth)"
+            aria-valuemin="10"
+            aria-valuemax="85"
+            class="w-1 shrink-0 cursor-col-resize bg-gray-200 hover:bg-gray-400 active:bg-gray-500 focus-visible:outline-none focus-visible:bg-gray-500"
             @mousedown="startResize($event)"
+            @keydown="onResizerKeydown"
             data-testid="sidebar-resizer"
         ></div>
     </template>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { useUiStore } from '@/store/uiStore'
+import { useLayoutStore } from '@/store/layoutStore'
+import { useDocStore } from '@/store/docStore'
+import { RESIZER_WIDTH_PX } from '@/utils/workspaceLayouts'
 import Documents from '@/components/Documents.vue'
 import { PanelLeftClose } from 'lucide-vue-next'
 import { isSearchShortcut, useDesktopSearchState } from '@/composables/useDocumentSearch'
 
 // Desktop only: phones show PhoneHome instead of the sidebar.
-const documentsWidth = ref(300)
-const isResizing = ref(false)
-const startX = ref(0)
-const startWidth = ref(0)
-
-// Access the UI store for toggling "showDocuments"
 const ui = useUiStore()
+const layoutStore = useLayoutStore()
+const docStore = useDocStore()
+const route = useRoute()
+
+const sidebarRef = ref(null)
+const isResizing = ref(false)
+let startX = 0
+let startWidthPx = 0
+let didCollapseDuringDrag = false
+
+const isDocumentOpen = computed(() => Boolean(route.params.fileId || docStore.selectedFileId))
+const renderedWidth = computed(() => layoutStore.renderedDocumentsWidth(isDocumentOpen.value))
+const showResizer = computed(() => ui.showEditor || ui.showPreview)
+
+function measureWorkspaceWidthPx() {
+    const main = document.querySelector('[data-testid="homepage-main-content"]')
+    if (!main) return 1280
+    const visibleResizers = 1 + (isDocumentOpen.value && ui.showEditor && ui.showPreview ? 1 : 0)
+    return Math.max(1, main.clientWidth - visibleResizers * RESIZER_WIDTH_PX)
+}
 
 function startResize(event) {
     isResizing.value = true
-    startX.value = event.pageX
-    startWidth.value = documentsWidth.value
+    didCollapseDuringDrag = false
+    startX = event.pageX
+    startWidthPx = sidebarRef.value?.getBoundingClientRect?.().width ?? 300
 
     document.addEventListener('mousemove', handleMouseMove)
     document.addEventListener('mouseup', stopResize)
@@ -59,23 +88,34 @@ function startResize(event) {
 
 function handleMouseMove(event) {
     if (!isResizing.value) return
-    const diff = event.pageX - startX.value
-    const newWidth = startWidth.value + diff
+    const diff = event.pageX - startX
+    const pointerWidthPx = startWidthPx + diff
+    const workspaceWidthPx = measureWorkspaceWidthPx()
 
-    // If user shrinks below 0 => hide docs
-    if (newWidth <= 0) {
-        ui.showDocuments = false
+    const res = layoutStore.dragSidebar(workspaceWidthPx, pointerWidthPx, { commit: false })
+    if (res.collapsed) {
+        didCollapseDuringDrag = true
         stopResize()
-        return
     }
-    documentsWidth.value = newWidth
 }
 
 function stopResize() {
+    if (!isResizing.value) return
     isResizing.value = false
     document.removeEventListener('mousemove', handleMouseMove)
     document.removeEventListener('mouseup', stopResize)
     document.body.style.userSelect = ''
+    if (!didCollapseDuringDrag) {
+        layoutStore.persistLocal()
+    }
+}
+
+function onResizerKeydown(event) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    const step = event.shiftKey ? 5 : 2
+    const delta = event.key === 'ArrowLeft' ? -step : step
+    layoutStore.nudgeSidebar(delta, measureWorkspaceWidthPx())
 }
 
 // Ctrl+Shift+F / Cmd+Shift+F opens the search panel, showing the sidebar first
@@ -96,5 +136,4 @@ onUnmounted(() => {
     document.removeEventListener('mouseup', stopResize)
     window.removeEventListener('keydown', onSearchShortcut, true)
 })
-
 </script>
