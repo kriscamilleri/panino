@@ -2,7 +2,7 @@
 FROM node:24-bookworm-slim
 
 # Puppeteer runtime libraries and native build dependencies for better-sqlite3
-RUN apt-get update \
+RUN apt-get update -o Acquire::Retries=5 \
   && apt-get install -y --no-install-recommends \
     ca-certificates \
     fonts-liberation \
@@ -50,6 +50,9 @@ WORKDIR /app/backend/api-service
 
 ENV PYTHON=/usr/bin/python3
 ENV CRSQLITE_EXT_PATH=/app/backend/api-service/native/crsqlite.so
+# Match Dockerfile.test: chrome-headless-shell renders all PDFs without pulling
+# the full ~450 MB Chrome binary alongside it.
+ENV PUPPETEER_CHROME_SKIP_DOWNLOAD=true
 
 # Build context is the repository root (see docker-compose.yml), so paths are
 # repo-relative. Preserve that layout in the image so npm can validate the
@@ -60,13 +63,17 @@ COPY shared/contentMerge.js /app/shared/
 
 # Install the shared package's runtime dependency first so the app's `file:`
 # link resolves node-diff3 from /app/shared/node_modules.
-RUN cd /app/shared && npm ci --omit=dev
+RUN cd /app/shared && npm ci --omit=dev && rm -rf /root/.npm
 
 # .npmrc disables lifecycle scripts so better-sqlite3 is rebuilt and
-# Puppeteer's Chrome is fetched explicitly in a deterministic order.
+# Puppeteer's headless shell is fetched explicitly in a deterministic order.
 # CR-SQLite ships as a vendored prebuilt loadable extension.
 RUN npm ci --omit=dev \
-  && npm run native:setup
+  && npm run native:setup \
+  && ln -s "$(find /root/.cache/puppeteer/chrome-headless-shell -type f -name chrome-headless-shell -print -quit)" /usr/local/bin/chrome-headless-shell \
+  && rm -rf /root/.npm /tmp/*
+
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chrome-headless-shell
 
 COPY shared/ /app/shared/
 COPY backend/api-service/ ./

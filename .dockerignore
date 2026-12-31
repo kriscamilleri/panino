@@ -9,6 +9,10 @@
 .nvmrc
 .claude
 .vscode
+.worktrees
+docs/
+ios/
+desktop/
 
 # Never ship user data into an image layer.
 backend/api-service/data/
