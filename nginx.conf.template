@@ -101,12 +101,19 @@ server {
         }
     }
 
+    # Prevent search engines from indexing the authenticated web app (panino.sh & docs.panino.sh are indexed instead)
+    location = /robots.txt {
+        default_type text/plain;
+        return 200 "User-agent: *\nDisallow: /\nAllow: /.well-known/\n";
+    }
+
     # Index file - ensure it's never cached
     location = /index.html {
         root /var/www/${DOMAIN}/dist;
         add_header Cache-Control "no-cache, no-store, must-revalidate";
         add_header Pragma "no-cache";
         add_header Expires "0";
+        add_header X-Robots-Tag "noindex, nofollow" always;
     }
     
     # Manifest file
@@ -129,6 +136,7 @@ server {
     
     location / {
         root /var/www/${DOMAIN}/dist;
+        add_header X-Robots-Tag "noindex, nofollow" always;
         # This is the magic for Single Page Applications (SPAs).
         # It tries to find a matching file, then a directory, and if neither
         # exists, it serves /index.html to let Vue Router handle the route.

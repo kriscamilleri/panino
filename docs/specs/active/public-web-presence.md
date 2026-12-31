@@ -1,6 +1,6 @@
 # Public Web Presence & Domain Split (`panino.sh`, `app.panino.sh`, `docs.panino.sh`)
 
-> Status: proposed
+> Status: active
 > Created: 2026-12-27
 > Last updated: 2026-12-31
 > Related: [`docs/runbooks/deployment.md`](../../runbooks/deployment.md), [`docs/architecture/public-api.md`](../../architecture/public-api.md), [`docs/architecture/ui-design-system.md`](../../architecture/ui-design-system.md), [`public-web-presence/README.md`](public-web-presence/README.md), [`.gitmodules`](../../../.gitmodules)

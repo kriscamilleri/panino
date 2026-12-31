@@ -104,17 +104,20 @@
                     </router-link>
                 </div>
                 <div v-if="!config.hideExtra" class="my-8 border-b border-gray-200"></div>
-                <div v-if="!config.hideExtra" class="text-sm text-center mt-3">
+                <div v-if="!config.hideExtra" class="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-sm mt-3">
                     <router-link to="/terms" class="font-medium text-gray-600 hover:text-gray-900"
                         :data-testid="`${config.type}-terms-link`">
                         Terms of Service
                     </router-link>
-                </div>
-                <div v-if="!config.hideExtra" class="text-sm text-center mt-3">
-                    <a href="https://github.com/kriscamilleri/pn-markdown-notes" target="_blank"
+                    <a href="https://panino.sh/privacy" target="_blank" rel="noopener noreferrer"
+                        class="text-sm font-medium text-gray-600 hover:text-gray-900"
+                        :data-testid="`${config.type}-privacy-link`">
+                        Privacy
+                    </a>
+                    <a href="https://github.com/kriscamilleri/panino" target="_blank" rel="noopener noreferrer"
                         class="text-sm font-medium text-gray-600 hover:text-gray-900"
                         :data-testid="`${config.type}-github-link`">
-                        Github
+                        GitHub
                     </a>
                 </div>
             </div>

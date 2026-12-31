@@ -11,6 +11,13 @@ const KNOWN_PARAMETERS = new Set(["space", "token"]);
  */
 export const INTERNAL_IMAGE_ORIGIN_VARIABLES = ["INTERNAL_API_URL", "PUBLIC_API_BASE_URL", "FRONTEND_URL"];
 
+/**
+ * Comma-separated list of previous public origins (e.g. `https://panino.sh`
+ * after migrating the app to `https://app.panino.sh`) whose `/api/images/<id>`
+ * URLs should still resolve directly against local storage.
+ */
+export const LEGACY_IMAGE_ORIGINS_VARIABLE = "LEGACY_PUBLIC_ORIGINS";
+
 function originOf(value) {
   if (!value) return null;
   try {
@@ -18,6 +25,18 @@ function originOf(value) {
   } catch {
     return null;
   }
+}
+
+export function getAllowedInternalImageOrigins(env = process.env) {
+  const origins = new Set(INTERNAL_IMAGE_ORIGIN_VARIABLES
+    .map((name) => originOf(env[name]))
+    .filter(Boolean));
+  const legacyRaw = String(env[LEGACY_IMAGE_ORIGINS_VARIABLE] || "");
+  for (const part of legacyRaw.split(",")) {
+    const origin = originOf(part.trim());
+    if (origin) origins.add(origin);
+  }
+  return origins;
 }
 
 /**
@@ -46,9 +65,7 @@ export function parseInternalImageLink(source) {
     const relative = decoded.startsWith("/") && !decoded.startsWith("//");
     const parsed = new URL(decoded, "http://panino-internal.invalid");
     if (!relative) {
-      const allowedOrigins = new Set(INTERNAL_IMAGE_ORIGIN_VARIABLES
-        .map((name) => originOf(process.env[name]))
-        .filter(Boolean));
+      const allowedOrigins = getAllowedInternalImageOrigins(process.env);
       if (!allowedOrigins.has(parsed.origin)) return null;
     }
     const match = IMAGE_PATH_PATTERN.exec(parsed.pathname);

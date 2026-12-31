@@ -1,24 +1,29 @@
-# Panino ~ Pretty Neat Documents
+# Panino ~ A Pretty Neat Note & Document Management App
 
-A browser based, local-first markdown document Progressive Web App (PWA) with optional cloud sync.
+A local-first Markdown note and document management app for web and iOS with offline SQLite storage, optional CR-SQLite sync, real-time Shared Spaces, styled PDF export, and a built-in AI/MCP API.
+
+- **Website:** [panino.sh](https://panino.sh)
+- **Web App:** [app.panino.sh](https://app.panino.sh)
+- **Documentation:** [docs.panino.sh](https://docs.panino.sh)
+- **Pricing:** Free & open source with **no premium tier** — supported by voluntary donations on [Patreon](https://patreon.com/panino).
 
 ## User Guide
 
 ### Features
-- 🌐 **Progressive Web App** - Install on any device, works offline
-- 💾 Local SQLite storage via WebAssembly
-- 🔄 Optional multi-device sync using CR-SQLite
-- ✍️ Markdown editing with live preview
-- 🎙️ Speech dictation for the selected document
-- 🎨 Custom styling for preview and print
-- 🖼️ Image uploads and management
-- 📦 Import/export in multiple formats
-- ☁️ GitHub backup with per-user repository connection
-- 🔍 Full-text search
-- 📁 Documents and folders
-- 📱 Responsive web interface
-- 🧩 Front‑matter metadata variables for preview & PDF
-- 🌗 Persistent light and dark appearance
+- 🌐 **Progressive Web App + Native iOS/iPadOS** — Install on desktop/mobile web or use the native SwiftUI iOS app
+- 💾 **Local-first SQLite storage** — SQLite WASM + OPFS in the browser and native SQLite on iOS
+- 🔄 **Multi-device CR-SQLite sync** — Built-in sync across devices with three-way merge
+- 🤝 **Shared Spaces & live collaboration** — Email invitations, owner/editor roles, and real-time Yjs editing with presence indicators
+- ✍️ **Markdown + WYSIWYG toolbar** — Live preview, interactive checklists, Typewriter mode, and auto-generated table of contents (`[TOC]`)
+- 🏷️ **Coloured YAML tags & `[[Document]]` links** — Custom tag colours, wiki-style autocomplete links, and backlinks
+- 🎙️ **Speech dictation** — Dictate directly into the active document
+- 🎨 **Preview & Print CSS styles** — Separate screen and A4/Letter PDF print stylesheets with headers, footers, and page numbers
+- 📄 **Reusable templates & global variables** — Front-matter metadata variables and workspace-wide placeholders
+- 🤖 **Built-in REST API v1 & MCP server** — Connect Claude, ChatGPT, Cursor, or scripts with scoped API keys and revision history
+- ☁️ **Add-ons** — Automated GitHub repository backup and optional Odoo ERP integration
+- 🖼️ **Image library & revision history** — UUID image uploads, visual revision diffs, and safe Trash restore
+- 📦 **Multi-format import/export** — Markdown, HTML, DOCX, PDF, Panino JSON, StackEdit JSON, and Markdown ZIP
+- 🌗 **Persistent light and dark appearance** — Synced workspace appearance across views
 
 ### Documents
 
