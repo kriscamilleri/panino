@@ -186,7 +186,42 @@ if ! "$PROJECT_ROOT/scripts/build-frontend.sh"; then
 fi
 
 ################################################################################
-# 4. Copy build output to /var/www/<DOMAIN>
+# 4. Pre-build disk check & build backend image BEFORE publishing anything live
+################################################################################
+
+# Reclaim BuildKit build cache and (when disk is tight) unused Docker images
+# before building `api-service`. Building the image before publishing the new
+# frontend also ensures a failed backend build never leaves frontend and backend
+# out of sync.
+echo
+echo "==> Checking disk usage before backend build ..."
+echo "Disk before build: $(df -h / | awk 'NR==2 {print $4 " free (" $5 " used)"}')"
+docker system df 2>/dev/null || true
+
+# Cap BuildKit cache at 1 GiB on every deploy so repeated base-image refreshes
+# cannot fill the root partition (which caused ENOSPC deploy failures).
+docker builder prune -f --keep-storage=1GB >/dev/null 2>&1 || true
+
+avail_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+if [ -n "$avail_kb" ] && [ "$avail_kb" -lt 3145728 ]; then
+  echo "==> Low disk space (<3 GiB free); reclaiming Docker build cache, unused images, and npm cache ..."
+  docker builder prune -af || true
+  docker image prune -af || true
+  docker container prune -f || true
+  rm -rf /root/.npm /tmp/npm-* 2>/dev/null || true
+  echo "Disk after pre-build cleanup: $(df -h / | awk 'NR==2 {print $4 " free (" $5 " used)"}')"
+  docker system df 2>/dev/null || true
+fi
+
+echo
+echo "==> Building api-service Docker image ..."
+if ! (cd "$PROJECT_ROOT" && docker compose build api-service); then
+  echo "ERROR: docker compose build failed; nothing was published and the previous container is still running" >&2
+  exit 1
+fi
+
+################################################################################
+# 5. Copy build output to /var/www/<DOMAIN>
 ################################################################################
 
 echo "==> Removing existing dist folder at $WWW_ROOT/dist ..."
@@ -204,7 +239,7 @@ if ! cp -R "$DIST_FOLDER_PATH" "$WWW_ROOT/dist"; then
 fi
 
 ################################################################################
-# 5. Process and install nginx configuration
+# 6. Process and install nginx configuration
 ################################################################################
 
 echo "Creating nginx configuration..."
@@ -265,7 +300,63 @@ else
 fi
 
 ################################################################################
-# 6. Wrap-up and manual steps
+# 7. Restart Docker container with the newly built image
+################################################################################
+
+# This runs synchronously so its exit status is the deploy's exit status.
+echo
+echo "==> Starting updated api-service container ..."
+if ! (cd "$PROJECT_ROOT" && docker compose up -d --no-build api-service); then
+  echo "ERROR: docker compose up failed; check container state" >&2
+  exit 1
+fi
+
+echo "==> Verifying the container came back up ..."
+for _ in $(seq 1 30); do
+  if [ "$(docker inspect -f '{{.State.Running}}' panino-api-service-1 2>/dev/null)" = "true" ]; then
+    echo "api-service is running Node $(docker exec panino-api-service-1 node --version 2>/dev/null || echo 'unknown')"
+    break
+  fi
+  sleep 2
+done
+
+################################################################################
+# 8. Reclaim old image layers and excess BuildKit cache, keeping one rollback
+################################################################################
+
+# Every rebuild moves the `panino-api-service:latest` tag to the new image and
+# leaves the old one untagged. Keep the newest dangling image for rollback and
+# remove older ones plus excess BuildKit build cache so disk usage stays bounded.
+# Cleanup never fails the deploy: the new container is already up and serving.
+echo
+echo "==> Reclaiming old image layers (keeping the previous build for rollback) ..."
+stale_images="$(
+  docker images --filter dangling=true --format '{{.CreatedAt}}\t{{.ID}}' \
+    | sort -r \
+    | tail -n +2 \
+    | cut -f2
+)"
+
+if [ -z "$stale_images" ]; then
+  echo "Nothing to reclaim (at most one dangling image present)."
+else
+  echo "$stale_images" | while read -r image_id; do
+    [ -n "$image_id" ] || continue
+    if docker rmi "$image_id" >/dev/null 2>&1; then
+      echo "  removed $image_id"
+    else
+      echo "  skipped $image_id (still referenced)"
+    fi
+  done
+fi
+
+docker builder prune -f --keep-storage=1GB >/dev/null 2>&1 || true
+
+echo "Disk after cleanup: $(df -h / | awk 'NR==2 {print $4 " free (" $5 " used)"}')"
+docker system df 2>/dev/null || true
+
+################################################################################
+# 9. Wrap-up and manual steps
 ################################################################################
 
 if ! check_sudo; then
@@ -290,79 +381,3 @@ echo "Skip SSL: $SKIP_SSL"
 if [ "$SKIP_SSL" = false ]; then
   echo "Email: $EMAIL"
 fi
-
-################################################################################
-# 7. Rebuild and restart Docker containers
-################################################################################
-
-# This used to run in the background "to save CI minutes":
-#
-#   nohup bash -c "... docker compose up --build -d api-service && echo done >> log 2>&1" &
-#
-# Two things were wrong with it. The redirect bound only to the `echo`, so
-# `docker compose` still wrote to the inherited SSH channel — when the deploy
-# session closed, the build died on a broken pipe. And because the deploy job
-# returned as soon as the background process was launched, the workflow reported
-# success whether or not the backend was ever rebuilt.
-#
-# That is exactly what happened on 2026-08-16: `Deploy to VPS` went green, the
-# frontend was published, and the api-service container kept running the previous
-# image for the next half hour. The DX-10 runtime upgrade appeared deployed and
-# was not. A deploy step that can silently not deploy is worse than a slow one,
-# so this now runs synchronously and its exit status is the deploy's exit status.
-echo
-echo "==> Rebuilding and restarting Docker containers ..."
-if ! (cd "$PROJECT_ROOT" && docker compose up --build -d api-service); then
-  echo "ERROR: docker compose up --build failed; the previous container is still running" >&2
-  exit 1
-fi
-
-echo "==> Verifying the container came back up ..."
-for _ in $(seq 1 30); do
-  if [ "$(docker inspect -f '{{.State.Running}}' panino-api-service-1 2>/dev/null)" = "true" ]; then
-    echo "api-service is running Node $(docker exec panino-api-service-1 node --version 2>/dev/null || echo 'unknown')"
-    break
-  fi
-  sleep 2
-done
-
-################################################################################
-# 8. Reclaim old image layers, keeping one generation for rollback
-################################################################################
-
-# Every rebuild moves the `panino-api-service:latest` tag to the new image and
-# leaves the old one untagged. Nothing reclaimed those, so they accumulated: by
-# 2026-08-16 the server held 11 dangling images and the disk hit 100% full, which
-# blocked that day's deploy outright and — more seriously — puts a SQLite
-# application at risk of failed writes and WAL checkpoints.
-#
-# The newest dangling image is the build this deploy just replaced, so it is the
-# rollback artifact and is deliberately kept. Everything older is dead weight.
-#
-# Cleanup never fails the deploy: the new container is already up and serving by
-# this point, and a full disk is a problem for the *next* deploy, not this one.
-# `docker rmi` also legitimately refuses images still referenced as a parent
-# layer by another image, which is not an error worth aborting for.
-echo
-echo "==> Reclaiming old image layers (keeping the previous build for rollback) ..."
-stale_images="$(
-  docker images --filter dangling=true --format '{{.CreatedAt}}\t{{.ID}}' \
-    | sort -r \
-    | tail -n +2 \
-    | cut -f2
-)"
-
-if [ -z "$stale_images" ]; then
-  echo "Nothing to reclaim (at most one dangling image present)."
-else
-  echo "$stale_images" | while read -r image_id; do
-    [ -n "$image_id" ] || continue
-    if docker rmi "$image_id" >/dev/null 2>&1; then
-      echo "  removed $image_id"
-    else
-      echo "  skipped $image_id (still referenced)"
-    fi
-  done
-fi
-
-echo "Disk after cleanup: $(df -h / | awk 'NR==2 {print $4 " free (" $5 " used)"}')"
